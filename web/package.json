@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p .",
-    "test": "npm run build && node --test test/"
+    "test": "npm run build && node --test \"test/*.test.mjs\""
   },
   "devDependencies": {
     "hash-wasm": "^4.13.0",
