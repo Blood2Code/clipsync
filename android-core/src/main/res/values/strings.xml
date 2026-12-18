@@ -10,4 +10,5 @@
     <string name="result_retry">qayta uriniladi (%1$s)</string>
     <string name="result_gave_up">ko\'p urinishdan keyin to\'xtatildi (%1$s)</string>
     <string name="result_expired">24 soatdan oshgani uchun yuborilmadi</string>
+    <string name="result_wrong_group">Qurilma boshqa guruhga ko\'chirildi, oxirgi nusxa yuborilmadi. Qayta nusxalang.</string>
 </resources>

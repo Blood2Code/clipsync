@@ -13,13 +13,15 @@ object Api {
         data object Sent : ClipResult
         data object Duplicate : ClipResult
         data object Unauthorized : ClipResult
+        /** This device is in another group than the one whose key encrypted the clip: the key is stale. */
+        data object WrongGroup : ClipResult
         /** The server refused this clip for good (too large, malformed). Retrying will not help. */
         data class Rejected(val message: String) : ClipResult
         /** Network down or server error: try again later. */
         data class Retry(val message: String) : ClipResult
     }
 
-    class ClaimResult(val token: String)
+    class ClaimResult(val token: String, val groupId: String)
 
     class ApiException(message: String) : Exception(message)
 
@@ -57,7 +59,7 @@ object Api {
         val c = open("$server/api/pair/claim", "POST", null)
         try {
             val (status, json) = send(c, JSONObject().put("code", code).put("deviceName", deviceName).put("kind", "android"))
-            if (status == 200 && json != null) return ClaimResult(json.getString("token"))
+            if (status == 200 && json != null) return ClaimResult(json.getString("token"), json.getString("groupId"))
             throw ApiException(json?.optString("message")?.takeIf { it.isNotEmpty() } ?: "Server answered HTTP $status")
         } catch (e: IOException) {
             throw ApiException("Cannot reach the server: ${e.message ?: "network error"}")
@@ -66,15 +68,18 @@ object Api {
         }
     }
 
-    fun postClip(server: String, token: String, id: String, payload: String, createdAt: String): ClipResult {
+    fun postClip(server: String, token: String, id: String, payload: String, createdAt: String, groupId: String? = null): ClipResult {
         val c = open("$server/api/clips", "POST", token)
         return try {
-            val (status, json) = send(c, JSONObject().put("id", id).put("payload", payload).put("createdAt", createdAt))
+            val body = JSONObject().put("id", id).put("payload", payload).put("createdAt", createdAt)
+            if (groupId != null) body.put("groupId", groupId)
+            val (status, json) = send(c, body)
             val msg = json?.optString("message")?.takeIf { it.isNotEmpty() }
             when {
                 status == 201 -> ClipResult.Sent
                 status == 200 -> ClipResult.Duplicate
                 status == 401 -> ClipResult.Unauthorized
+                status == 409 && json?.optString("error") == "wrong_group" -> ClipResult.WrongGroup
                 status == 413 -> ClipResult.Rejected(msg ?: "Clip is larger than the server allows")
                 status in 400..499 && status != 408 && status != 429 -> ClipResult.Rejected(msg ?: "Server rejected the clip (HTTP $status)")
                 else -> ClipResult.Retry(msg ?: "Server error (HTTP $status)")
@@ -84,6 +89,56 @@ object Api {
             // retrying a clip that large would never succeed.
             if (payload.length > SERVER_DEFAULT_LIMIT) ClipResult.Rejected("Clip is larger than the server allows")
             else ClipResult.Retry(e.message ?: "network error")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    class Prelogin(val salt: String, val kdf: Account.Kdf)
+
+    /** Where the client finds the password-hashing salt and settings before it can log in. */
+    fun prelogin(server: String, username: String): Prelogin {
+        val c = open("$server/api/auth/prelogin?username=${java.net.URLEncoder.encode(username, "UTF-8")}", "GET", null)
+        try {
+            val (status, json) = send(c, null)
+            if (status != 200 || json == null) throw ApiException(json?.optString("message")?.takeIf { it.isNotEmpty() } ?: "Server answered HTTP $status")
+            return Prelogin(json.getString("salt"), Account.Kdf(json.getInt("memoryKiB"), json.getInt("iterations"), json.getInt("parallelism")))
+        } catch (e: IOException) {
+            throw ApiException("Cannot reach the server: ${e.message ?: "network error"}")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    class LoginResult(val token: String, val groupId: String)
+
+    /** [authKey] is derived from the password on this phone; the password itself is never sent. */
+    fun login(server: String, username: String, authKey: String, deviceName: String): LoginResult {
+        val c = open("$server/api/auth/login", "POST", null)
+        try {
+            val (status, json) = send(c, JSONObject().put("username", username).put("authKey", authKey).put("deviceName", deviceName).put("kind", "android"))
+            if (status == 200 && json != null) return LoginResult(json.getString("token"), json.getString("groupId"))
+            throw ApiException(json?.optString("message")?.takeIf { it.isNotEmpty() } ?: "Server answered HTTP $status")
+        } catch (e: IOException) {
+            throw ApiException("Cannot reach the server: ${e.message ?: "network error"}")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    class Me(val username: String, val wrappedAccountKey: String, val groupId: String, val groupName: String, val wrappedGroupKey: String)
+
+    /** Throws [ApiException] ("unauthorized" on 401) and on network errors. */
+    fun me(server: String, token: String): Me {
+        val c = open("$server/api/me", "GET", token)
+        try {
+            val (status, json) = send(c, null)
+            if (status == 401) throw ApiException("unauthorized")
+            if (status != 200 || json == null) throw ApiException("Server answered HTTP $status")
+            val g = json.getJSONObject("group")
+            return Me(json.getString("username"), json.getString("wrappedAccountKey"), g.getString("id"), g.getString("name"), g.getString("wrappedKey"))
+        } catch (e: IOException) {
+            throw ApiException("Cannot reach the server: ${e.message ?: "network error"}")
         } finally {
             c.disconnect()
         }
