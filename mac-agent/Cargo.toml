@@ -7,9 +7,11 @@ description = "ClipSync Mac menu bar agent"
 [dependencies]
 aes-gcm = "0.11.1"
 arboard = "3.7.0"
+argon2 = "0.6.0"
 base64 = "0.23.1"
 chrono = "0.4.46"
 futures-util = "0.3.34"
+hkdf = "0.13.0"
 image = "0.25.10"
 keyring = "4.2.0"
 objc2 = "0.6.5"
@@ -17,12 +19,14 @@ objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard"] }
 objc2-foundation = "0.3.2"
 qrcode = "0.15.0"
 rand = "0.10.5"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 tao = "0.38.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 tray-icon = "0.28.0"
+unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["v4"] }
 

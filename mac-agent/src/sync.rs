@@ -39,13 +39,20 @@ pub enum Event {
     Clip { item: ClipItem, applied: bool },
     Deleted(String),
     Notice(String),
+    /// The name of the group this device is in (shown in the menu)
+    Group(String),
+    /// This device was moved to another group: the app stores the new key and restarts syncing with it.
+    KeyChanged { key: Key, group_name: String },
 }
 
 #[derive(Clone)]
 pub struct Params {
     pub server_url: String,
     pub token: String,
+    /// Key of the group this device is in
     pub key: Key,
+    /// Wraps group keys: lets us fetch the new key after a move
+    pub account_key: Key,
     pub max_clip_bytes: usize,
 }
 
@@ -146,6 +153,8 @@ enum Outcome {
     Ended,
     Failed(String),
     AuthFailed,
+    /// The device's group (and so its key) changed
+    NewKey(Key, String),
 }
 
 /// Runs until `stop` becomes true (or the token is rejected).
@@ -164,6 +173,10 @@ pub async fn run(p: Params, sink: Arc<dyn ClipSink>, tx: mpsc::UnboundedSender<E
         match outcome {
             Outcome::AuthFailed => {
                 ctx.emit(Event::Status(Status::AuthFailed));
+                return;
+            }
+            Outcome::NewKey(key, group_name) => {
+                ctx.emit(Event::KeyChanged { key, group_name });
                 return;
             }
             Outcome::Ended => {}
@@ -215,6 +228,14 @@ async fn connect_once(ctx: &Ctx, attempt: &mut u32) -> Outcome {
     *attempt = 0;
     ctx.emit(Event::Status(Status::Connected));
 
+    // Moved to another group while we were offline? Then everything below would be decrypted with the wrong key.
+    match api::fetch_group_key_for(&ctx.p).await {
+        Ok((key, name)) if key != ctx.p.key => return Outcome::NewKey(key, name),
+        Ok((_, name)) => ctx.emit(Event::Group(name)),
+        Err(ApiError::Unauthorized) => return Outcome::AuthFailed,
+        Err(_) => {}
+    }
+
     // Catch up: history for the menu; on a *re*connect also apply the newest unseen clip.
     // Clips that arrive over the socket in the meantime are deduplicated by id.
     match api::list_clips(&ctx.p.server_url, &ctx.p.token, HISTORY).await {
@@ -242,7 +263,15 @@ async fn connect_once(ctx: &Ctx, attempt: &mut u32) -> Outcome {
                 match msg {
                     Err(_) => return Outcome::Failed("no data from server".into()),
                     Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => return Outcome::Ended,
-                    Ok(Some(Ok(Message::Text(t)))) => handle_text(ctx, &t),
+                    Ok(Some(Ok(Message::Text(t)))) => {
+                        if handle_text(ctx, &t) {
+                            return match api::fetch_group_key_for(&ctx.p).await {
+                                Ok((key, name)) => Outcome::NewKey(key, name),
+                                Err(ApiError::Unauthorized) => Outcome::AuthFailed,
+                                Err(e) => Outcome::Failed(e.to_string()),
+                            };
+                        }
+                    }
                     Ok(Some(Ok(_))) => {} // protocol ping/pong are answered by the library
                 }
             }
@@ -250,8 +279,9 @@ async fn connect_once(ctx: &Ctx, attempt: &mut u32) -> Outcome {
     }
 }
 
-fn handle_text(ctx: &Ctx, text: &str) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return };
+/// @return true if the server says this device moved to another group
+fn handle_text(ctx: &Ctx, text: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return false };
     match v["type"].as_str() {
         Some("clip") => {
             if let Ok(dto) = serde_json::from_value::<ClipDto>(v["clip"].clone()) {
@@ -263,8 +293,10 @@ fn handle_text(ctx: &Ctx, text: &str) {
                 ctx.emit(Event::Deleted(id.to_string()));
             }
         }
+        Some("group_changed") => return true,
         _ => {}
     }
+    false
 }
 
 #[cfg(test)]

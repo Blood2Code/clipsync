@@ -1,7 +1,9 @@
 //! ClipSync Mac agent core: crypto, config, server API and the sync loop.
 //! The tray UI lives in `main.rs`; everything here is testable without a GUI.
 
+pub mod account;
 pub mod api;
+pub mod auth;
 pub mod config;
 pub mod crypto;
 pub mod pairing;

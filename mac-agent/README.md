@@ -14,7 +14,7 @@ cargo build --release
 
 First start asks for server URL, username and password (native dialogs), then:
 
-- creates a random 32-byte encryption key and stores it, with the device token, in the **macOS Keychain**
+- turns your password into keys on this Mac (Argon2id, see the root README) and stores the device token, the account key and your group's key in the **macOS Keychain**. The password itself is never stored or sent
   (service `ClipSync`). Neither is written to the config file or logs.
 - enables launch at login (turn it off in *Settings*).
 
@@ -28,11 +28,13 @@ Settings are in `~/Library/Application Support/ClipSync/config.json` (server URL
 | Pause | stops syncing; on resume the newest clip you missed is applied |
 | Recent clips | last 10, click to copy again |
 | Send my Mac clipboard to phone | **Mac → phone.** Off by default. When on, text you copy on the Mac is encrypted and sent to your phone(s). Not sent: items password managers mark as concealed/transient, what the agent wrote itself (so a clip from the phone is never bounced back), blank or non-text clips |
-| Open web | opens `<server>/#k=<key>`; the page stores the key and removes it from the address bar |
-| Pair phone (show QR) | one-time code (5 min) + key + server URL, shown as a QR image; the file is deleted after 5 minutes and on quit |
+| Open web | opens the server's page; sign in there with your username and password |
+| Pair phone (show QR) | one-time code (5 min) + account key + server URL, shown as a QR image (the phone joins this Mac's group); the file is deleted after 5 minutes and on quit |
 | Settings | server URL, max clip size (default 1 MB), launch at login, sign out |
 
-QR content: `clipsync://pair?s=<server>&c=<one-time code>&k=<key base64url>`.
+QR content: `clipsync://pair?s=<server>&c=<one-time code>&k=<account key base64url>`.
+
+If you move this Mac to another group on the web page, the agent is told, fetches the new group key and shows a notification. The menu status line shows the group name.
 
 ## Behaviour
 

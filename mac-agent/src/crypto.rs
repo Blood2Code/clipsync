@@ -51,15 +51,20 @@ pub fn key_from_b64url(s: &str) -> Result<Key, CryptoError> {
 }
 
 pub fn encrypt(key: &Key, text: &str) -> String {
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::rng().fill(&mut nonce);
-    encrypt_with_nonce(key, &nonce, text)
+    encrypt_bytes(key, text.as_bytes())
 }
 
-fn encrypt_with_nonce(key: &Key, nonce: &[u8; NONCE_LEN], text: &str) -> String {
+/// AES-256-GCM over raw bytes; also used to wrap keys.
+pub fn encrypt_bytes(key: &Key, plain: &[u8]) -> String {
+    let mut nonce = [0u8; NONCE_LEN];
+    rand::rng().fill(&mut nonce);
+    encrypt_with_nonce(key, &nonce, plain)
+}
+
+fn encrypt_with_nonce(key: &Key, nonce: &[u8; NONCE_LEN], plain: &[u8]) -> String {
     let cipher = Aes256Gcm::new_from_slice(key).expect("32-byte key");
     let ct = cipher
-        .encrypt(&Nonce::try_from(&nonce[..]).expect("12-byte nonce"), text.as_bytes())
+        .encrypt(&Nonce::try_from(&nonce[..]).expect("12-byte nonce"), plain)
         .expect("AES-GCM encryption cannot fail for in-memory data");
     let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
     out.extend_from_slice(nonce);
@@ -68,6 +73,10 @@ fn encrypt_with_nonce(key: &Key, nonce: &[u8; NONCE_LEN], text: &str) -> String 
 }
 
 pub fn decrypt(key: &Key, payload: &str) -> Result<String, CryptoError> {
+    String::from_utf8(decrypt_bytes(key, payload)?).map_err(|_| CryptoError::BadPayload("not utf-8"))
+}
+
+pub fn decrypt_bytes(key: &Key, payload: &str) -> Result<Vec<u8>, CryptoError> {
     let raw = STANDARD
         .decode(payload)
         .map_err(|_| CryptoError::BadPayload("not base64"))?;
@@ -76,10 +85,9 @@ pub fn decrypt(key: &Key, payload: &str) -> Result<String, CryptoError> {
     }
     let (nonce, ct) = raw.split_at(NONCE_LEN);
     let cipher = Aes256Gcm::new_from_slice(key).expect("32-byte key");
-    let plain = cipher
+    cipher
         .decrypt(&Nonce::try_from(&nonce[..]).expect("12-byte nonce"), ct)
-        .map_err(|_| CryptoError::Decrypt)?;
-    String::from_utf8(plain).map_err(|_| CryptoError::BadPayload("not utf-8"))
+        .map_err(|_| CryptoError::Decrypt)
 }
 
 #[cfg(test)]
@@ -107,7 +115,7 @@ mod tests {
         let key = key_from_b64url(v["keyBase64Url"].as_str().unwrap()).unwrap();
         for c in v["vectors"].as_array().unwrap() {
             let nonce: [u8; 12] = hex(c["nonceHex"].as_str().unwrap()).try_into().unwrap();
-            let got = encrypt_with_nonce(&key, &nonce, c["plaintext"].as_str().unwrap());
+            let got = encrypt_with_nonce(&key, &nonce, c["plaintext"].as_str().unwrap().as_bytes());
             assert_eq!(got, c["payload"].as_str().unwrap(), "{}", c["name"]);
         }
     }
