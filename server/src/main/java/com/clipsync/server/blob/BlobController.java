@@ -35,10 +35,10 @@ public class BlobController {
     /** magic "CSB1" + 16-byte salt + at least one chunk's tag */
     private static final int MIN_SIZE = 4 + 16 + 16;
 
-    /** Uploads in flight per group: bounds the disk used by bodies that are still arriving. */
+    /** Uploads in flight per account: bounds the disk used by bodies that are still arriving. */
     private static final int MAX_PARALLEL_UPLOADS = 4;
     private final ConcurrentHashMap<UUID, Semaphore> inFlight = new ConcurrentHashMap<>();
-    /** One lock per group so "check the quota" and "claim the id" cannot interleave between parallel uploads. */
+    /** One lock per account (the account quota spans its groups) so "check the quota" and "claim the id" cannot interleave. */
     private final ConcurrentHashMap<UUID, Object> quotaLocks = new ConcurrentHashMap<>();
 
     private final BlobRepository blobs;
@@ -59,11 +59,11 @@ public class BlobController {
             if (!existing.get().groupId().equals(me.groupId())) throw notFound();
             return ResponseEntity.ok(Map.of("id", id, "duplicate", true)); // a retry after a lost response
         }
-        Semaphore slots = inFlight.computeIfAbsent(me.groupId(), g -> new Semaphore(MAX_PARALLEL_UPLOADS));
+        Semaphore slots = inFlight.computeIfAbsent(me.userId(), u -> new Semaphore(MAX_PARALLEL_UPLOADS));
         if (!slots.tryAcquire()) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "too_many_uploads", "too many uploads at once; try again in a moment");
         }
-        Path tmp;
+        Path tmp = null;
         try {
             try {
                 tmp = store.receive(id, request.getInputStream(), props.maxBlobBytes());
@@ -76,14 +76,18 @@ public class BlobController {
                 throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_blob", "not an encrypted blob");
             }
             boolean claimed;
-            synchronized (quotaLocks.computeIfAbsent(me.groupId(), g -> new Object())) {
+            synchronized (quotaLocks.computeIfAbsent(me.userId(), u -> new Object())) {
                 if (blobs.usedBytes(me.groupId()) + size > props.groupBlobQuotaBytes()
                         || blobs.usedBytesByUser(me.groupId()) + size > props.userBlobQuotaBytes()) {
                     store.discard(tmp);
                     throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "quota_exceeded", "image storage is full; old images are removed after " + props.retention());
                 }
                 // claim the id while holding the lock; the file is published right after
-                claimed = blobs.insert(id, me.groupId(), me.deviceId(), size);
+                try {
+                    claimed = blobs.insert(id, me.groupId(), me.deviceId(), size);
+                } catch (org.springframework.dao.DataIntegrityViolationException e) {
+                    throw notFound(); // the group was deleted while the body was arriving
+                }
             }
             if (!claimed) {
                 store.discard(tmp);
@@ -93,6 +97,7 @@ public class BlobController {
             }
             return publish(me, id, tmp, size);
         } finally {
+            if (tmp != null) store.discard(tmp); // no-op once the file was moved into place
             slots.release();
         }
     }
