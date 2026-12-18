@@ -33,7 +33,7 @@ objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard"] }
 objc2-foundation = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory"] }
 notify-rust = "4"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
