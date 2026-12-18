@@ -42,6 +42,7 @@ object Sender {
             .put("id", id)
             .put("payload", Crypto.encrypt(key, text))
             .put("createdAt", Instant.now().toString())
+            .put("groupId", store.groupId)
         store.queueFile(id).writeText(entry.toString())
 
         val request = OneTimeWorkRequestBuilder<SendWorker>()
@@ -70,7 +71,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val token = store.token()
             if (!file.exists() || token == null || store.serverUrl.isEmpty()) return false
             val entry = try { JSONObject(file.readText()) } catch (e: Exception) { return false }
-            return when (Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"))) {
+            return when (Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"), entry.optString("groupId").ifEmpty { null })) {
                 Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
                     file.delete()
                     store.authFailed = false
@@ -101,12 +102,20 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             return Result.failure()
         }
 
-        return when (val r = Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"))) {
+        return when (val r = Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"), entry.optString("groupId").ifEmpty { null })) {
             Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
                 file.delete()
                 store.authFailed = false
                 store.lastResult = applicationContext.getString(R.string.result_sent)
                 Result.success()
+            }
+            Api.ClipResult.WrongGroup -> {
+                // moved to another group while this clip waited: it was encrypted with the old key and the plaintext
+                // is (deliberately) not kept, so it cannot be re-encrypted. Take the new key for the next copy.
+                file.delete()
+                runCatching { Session.refreshGroup(applicationContext) }
+                store.lastResult = applicationContext.getString(R.string.result_wrong_group)
+                Result.failure()
             }
             Api.ClipResult.Unauthorized -> {
                 file.delete()

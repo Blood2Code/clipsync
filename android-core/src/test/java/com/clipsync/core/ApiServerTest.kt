@@ -6,74 +6,76 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Instant
 import java.util.UUID
 
 /**
  * Talks to a real ClipSync server. Skipped unless CLIPSYNC_E2E_SERVER is set (registration must be enabled):
- *   CLIPSYNC_E2E_SERVER=https://clipboard.joinlab.uz ./gradlew testDebugUnitTest
+ *   CLIPSYNC_E2E_SERVER=https://clipboard.joinlab.uz gradle :clipsync-core:testDebugUnitTest
  */
 class ApiServerTest {
     private val server: String? = System.getenv("CLIPSYNC_E2E_SERVER")
 
-    private fun call(method: String, path: String, token: String?, body: JSONObject?): Pair<Int, String> {
-        val c = URL("$server$path").openConnection() as HttpURLConnection
-        c.requestMethod = method
-        if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
-        if (body != null) {
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-        }
-        val stream = if (c.responseCode >= 400) c.errorStream else c.inputStream
-        return c.responseCode to (stream?.readBytes()?.toString(Charsets.UTF_8) ?: "")
-    }
-
     @Test
-    fun pairSendAndReceiveEncryptedClip() {
+    fun passwordLoginAndQrPairingGiveTheSameKeyAndTheClipsRoundTrip() {
         assumeNotNull(server)
-        val user = "and" + UUID.randomUUID().toString().replace("-", "").take(10)
-        val pass = "android-e2e-password"
-        assertEquals(201, call("POST", "/api/auth/register", null, JSONObject().put("username", user).put("password", pass)).first)
-        val macToken = JSONObject(call("POST", "/api/auth/login", null,
-            JSONObject().put("username", user).put("password", pass).put("deviceName", "mac").put("kind", "mac")).second).getString("token")
+        val server = server!!
+        val t = ServerTestSupport(server)
+        val acc = t.register("and")
+        val mac = acc.first
 
-        // Mac side: one-time code + key, exactly what the QR carries
-        val code = JSONObject(call("POST", "/api/pair/start", macToken, null).second).getString("code")
-        val key = Crypto.generateKey()
-        val qr = "clipsync://pair?s=${java.net.URLEncoder.encode(server, "UTF-8")}&c=$code&k=${java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(key)}"
-        val pairing = PairingUri.parse(qr)
+        // the phone signs in with the password alone and gets the same group key as the Mac
+        val phone = Session.signIn(server, acc.username, acc.password, "Pixel password")
+        assertTrue(mac.groupKey.contentEquals(phone.groupKey))
+        assertTrue(mac.accountKey.contentEquals(phone.accountKey))
 
-        // phone side
-        val phoneToken = Api.claim(pairing.serverUrl, pairing.code, "Pixel test").token
-        assertTrue(Api.checkAuth(server!!, phoneToken).getOrThrow())
-        val id = UUID.randomUUID().toString()
+        // a second phone pairs by QR: one-time code + the account key, exactly what the QR carries
+        val code = JSONObject(t.call("POST", "/api/pair/start", mac.token, null).second).getString("code")
+        val qr = "clipsync://pair?s=${java.net.URLEncoder.encode(server, "UTF-8")}&c=$code&k=" +
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.accountKey)
+        val paired = Session.pair(PairingUri.parse(qr), "Pixel qr")
+        assertTrue(mac.groupKey.contentEquals(paired.groupKey))
+        assertEquals(mac.groupId, paired.groupId)
+        assertTrue("one-time code cannot be reused", runCatching { Api.claim(server, code, "again") }.isFailure)
+
+        // phone -> Mac, encrypted
         val text = "Salom Mac! o'g'il 日本語 🚀"
-        val r = Api.postClip(server, phoneToken, id, Crypto.encrypt(pairing.key, text), Instant.now().toString())
-        assertEquals(Api.ClipResult.Sent, r)
-        assertEquals(Api.ClipResult.Duplicate, Api.postClip(server, phoneToken, id, Crypto.encrypt(key, text), Instant.now().toString()))
-
-        // the Mac reads it back and decrypts with the key from the QR
-        val clips = JSONArray(call("GET", "/api/clips", macToken, null).second)
+        val id = UUID.randomUUID().toString()
+        assertEquals(Api.ClipResult.Sent, Api.postClip(server, phone.token, id, Crypto.encrypt(phone.groupKey, text), Instant.now().toString(), phone.groupId))
+        assertEquals(Api.ClipResult.Duplicate, Api.postClip(server, phone.token, id, Crypto.encrypt(phone.groupKey, text), Instant.now().toString(), phone.groupId))
+        val clips = JSONArray(t.call("GET", "/api/clips", mac.token, null).second)
         assertEquals(1, clips.length())
-        assertEquals(text, Crypto.decrypt(key, clips.getJSONObject(0).getString("payload")))
+        assertEquals(text, Crypto.decrypt(mac.groupKey, clips.getJSONObject(0).getString("payload")))
 
-        // one-time code cannot be reused
-        val reuse = runCatching { Api.claim(server!!, code, "again") }
-        assertTrue(reuse.isFailure)
+        // wrong password: refused, nothing unlocked
+        assertTrue(runCatching { Session.signIn(server, acc.username, "not the password at all", "x") }.isFailure)
 
         // oversized clip -> permanent rejection with the server's message
-        val huge = Api.postClip(server, phoneToken, UUID.randomUUID().toString(), "A".repeat(1_100_000), Instant.now().toString())
+        val huge = Api.postClip(server, phone.token, UUID.randomUUID().toString(), "A".repeat(1_100_000), Instant.now().toString())
         assertTrue(huge.toString(), huge is Api.ClipResult.Rejected)
 
         // revoked device -> Unauthorized
-        val devices = JSONArray(call("GET", "/api/devices", macToken, null).second)
-        for (i in 0 until devices.length()) {
-            val d = devices.getJSONObject(i)
-            if (d.getString("kind") == "android") call("DELETE", "/api/devices/${d.getString("id")}", macToken, null)
-        }
-        assertEquals(Api.ClipResult.Unauthorized, Api.postClip(server, phoneToken, UUID.randomUUID().toString(), Crypto.encrypt(key, "x"), Instant.now().toString()))
+        t.call("DELETE", "/api/devices/${t.deviceIdByName(mac.token, "Pixel password")}", mac.token, null)
+        assertEquals(Api.ClipResult.Unauthorized, Api.postClip(server, phone.token, UUID.randomUUID().toString(), Crypto.encrypt(mac.groupKey, "x"), Instant.now().toString()))
+    }
+
+    @Test
+    fun aClipEncryptedForTheOldGroupIsRefusedAndTheKeyCanBeRefreshed() {
+        assumeNotNull(server)
+        val server = server!!
+        val t = ServerTestSupport(server)
+        val acc = t.register("stale")
+        val phone = Session.signIn(server, acc.username, acc.password, "Pixel stale")
+        val (workId, workKey) = t.newGroup(acc.first.token, acc.first.accountKey, "Work")
+        t.moveDevice(acc.first.token, t.deviceIdByName(acc.first.token, "Pixel stale"), workId)
+
+        // the phone still holds the old key and group id: the server says so instead of storing an unreadable clip
+        val stale = Api.postClip(server, phone.token, UUID.randomUUID().toString(), Crypto.encrypt(phone.groupKey, "x"), Instant.now().toString(), phone.groupId)
+        assertEquals(Api.ClipResult.WrongGroup, stale)
+
+        // refreshing takes the new group's key
+        val me = Api.me(server, phone.token)
+        assertEquals(workId, me.groupId)
+        assertTrue(workKey.contentEquals(Account.unwrapKey(phone.accountKey, me.wrappedGroupKey)))
     }
 }

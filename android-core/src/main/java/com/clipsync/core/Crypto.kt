@@ -30,19 +30,26 @@ object Crypto {
         return raw
     }
 
-    fun encrypt(key: ByteArray, text: String): String {
+    fun encrypt(key: ByteArray, text: String): String = encryptBytes(key, text.toByteArray(Charsets.UTF_8))
+
+    /** AES-256-GCM over raw bytes; also used to wrap keys. */
+    fun encryptBytes(key: ByteArray, plain: ByteArray): String {
         val nonce = ByteArray(NONCE_LEN).also(random::nextBytes)
-        return encryptWithNonce(key, nonce, text)
+        return encryptWithNonce(key, nonce, plain)
     }
 
-    internal fun encryptWithNonce(key: ByteArray, nonce: ByteArray, text: String): String {
+    internal fun encryptWithNonce(key: ByteArray, nonce: ByteArray, text: String): String =
+        encryptWithNonce(key, nonce, text.toByteArray(Charsets.UTF_8))
+
+    internal fun encryptWithNonce(key: ByteArray, nonce: ByteArray, plain: ByteArray): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, nonce))
-        val ct = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
-        return Base64.getEncoder().encodeToString(nonce + ct)
+        return Base64.getEncoder().encodeToString(nonce + cipher.doFinal(plain))
     }
 
-    fun decrypt(key: ByteArray, payload: String): String {
+    fun decrypt(key: ByteArray, payload: String): String = String(decryptBytes(key, payload), Charsets.UTF_8)
+
+    fun decryptBytes(key: ByteArray, payload: String): ByteArray {
         val raw = try {
             Base64.getDecoder().decode(payload)
         } catch (e: IllegalArgumentException) {
@@ -52,7 +59,7 @@ object Crypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG_BITS, raw, 0, NONCE_LEN))
         return try {
-            String(cipher.doFinal(raw, NONCE_LEN, raw.size - NONCE_LEN), Charsets.UTF_8)
+            cipher.doFinal(raw, NONCE_LEN, raw.size - NONCE_LEN)
         } catch (e: Exception) {
             throw CryptoException("decryption failed (wrong key or tampered data)")
         }

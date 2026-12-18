@@ -19,6 +19,7 @@ class Receiver(
     private val serverUrl: String,
     private val token: String,
     private val key: ByteArray,
+    private val accountKey: ByteArray,
     private val maxBytes: Int,
     private val onClip: (id: String, text: String) -> Unit,
     private val onState: (State) -> Unit,
@@ -30,6 +31,8 @@ class Receiver(
         /** The server rejected the token: stop, the user has to pair again. */
         data object AuthFailed : State
         data class Notice(val message: String) : State
+        /** The device was moved to another group: the owner stores the new key and starts a new receiver. */
+        class KeyChanged(val key: ByteArray, val groupId: String, val groupName: String) : State
     }
 
     private val http = OkHttpClient.Builder()
@@ -129,10 +132,11 @@ class Receiver(
                     everConnected = true
                     synchronized(this@Receiver) { attempt = 0 }
                     onState(State.Connected)
-                    // catch up after a gap; the first connection of a session does not touch the clipboard
-                    if (reconnect) scheduler.execute { catchUp() }
+                    // moved to another group while offline? then nothing below can be decrypted with this key
+                    scheduler.execute { if (!verifyGroup() && reconnect) catchUp() }
                 }
                 "clip" -> msg.optJSONObject("clip")?.let { handle(it.getString("id"), it.getString("payload"), true) }
+                "group_changed" -> scheduler.execute { verifyGroup() }
             }
         }
 
@@ -170,6 +174,28 @@ class Receiver(
             synchronized(this) { stopped = true }
             true
         } else false
+    }
+
+    /** @return true if the group key changed (and [State.KeyChanged] was reported). */
+    private fun verifyGroup(): Boolean {
+        val me = try {
+            Api.me(serverUrl, token)
+        } catch (e: Api.ApiException) {
+            if (e.message == "unauthorized") {
+                onState(State.AuthFailed)
+                synchronized(this) { stopped = true }
+            }
+            return false
+        }
+        val fresh = try {
+            Account.unwrapKey(accountKey, me.wrappedGroupKey)
+        } catch (e: Crypto.CryptoException) {
+            onState(State.Notice("Could not unlock this device's group. Sign in again."))
+            return false
+        }
+        if (fresh.contentEquals(key)) return false
+        onState(State.KeyChanged(fresh, me.groupId, me.groupName))
+        return true
     }
 
     private fun catchUp() {

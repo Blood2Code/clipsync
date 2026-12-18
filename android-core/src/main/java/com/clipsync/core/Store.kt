@@ -41,21 +41,51 @@ class Store(context: Context) {
 
     fun token(): String? = prefs.getString("token", null)?.let { SecureBox.open(it) }?.toString(Charsets.UTF_8)
 
+    /** The key of the group this device is in: encrypts and decrypts clips. */
     fun key(): ByteArray? = prefs.getString("key", null)?.let { SecureBox.open(it) }?.takeIf { it.size == Crypto.KEY_LEN }
 
-    fun isPaired(): Boolean = serverUrl.isNotEmpty() && token() != null && key() != null
+    /** Wraps every group key (and is what a pairing QR carries). Devices paired before v2 do not have it. */
+    fun accountKey(): ByteArray? = prefs.getString("account_key", null)?.let { SecureBox.open(it) }?.takeIf { it.size == Crypto.KEY_LEN }
 
-    fun savePairing(server: String, token: String, key: ByteArray) {
+    /** Id and name of this device's group (not secret). */
+    var groupId: String
+        get() = prefs.getString("group_id", "") ?: ""
+        set(v) = prefs.edit().putString("group_id", v).apply()
+
+    var groupName: String
+        get() = prefs.getString("group_name", "") ?: ""
+        set(v) = prefs.edit().putString("group_name", v).apply()
+
+    var username: String
+        get() = prefs.getString("username", "") ?: ""
+        set(v) = prefs.edit().putString("username", v).apply()
+
+    fun isPaired(): Boolean = serverUrl.isNotEmpty() && token() != null && key() != null && accountKey() != null
+
+    fun savePairing(server: String, token: String, accountKey: ByteArray, groupKey: ByteArray, groupId: String, groupName: String) {
         prefs.edit()
             .putString("server", server)
             .putString("token", SecureBox.seal(token.toByteArray()))
-            .putString("key", SecureBox.seal(key))
+            .putString("account_key", SecureBox.seal(accountKey))
+            .putString("key", SecureBox.seal(groupKey))
+            .putString("group_id", groupId)
+            .putString("group_name", groupName)
             .putBoolean("auth_failed", false)
             .apply()
     }
 
+    /** The device was moved to another group: from now on this key is used. */
+    fun updateGroup(groupKey: ByteArray, groupId: String, groupName: String) {
+        prefs.edit()
+            .putString("key", SecureBox.seal(groupKey))
+            .putString("group_id", groupId)
+            .putString("group_name", groupName)
+            .apply()
+    }
+
     fun unpair() {
-        prefs.edit().remove("token").remove("key").putBoolean("auth_failed", false).apply()
+        prefs.edit().remove("token").remove("key").remove("account_key").remove("group_id").remove("group_name")
+            .putBoolean("auth_failed", false).apply()
         queueFiles().forEach { it.delete() }
     }
 
