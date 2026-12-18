@@ -17,7 +17,8 @@ COPY --from=web /web/public web/public
 RUN mvn -q -f server/pom.xml -DskipTests package
 
 FROM eclipse-temurin:21-jre
-RUN useradd --system --uid 10001 clipsync
+RUN useradd --system --uid 10001 clipsync && mkdir -p /data/blobs && chown clipsync /data/blobs
+ENV BLOB_DIR=/data/blobs
 USER clipsync
 WORKDIR /app
 COPY --from=build /build/server/target/clipsync-server-*.jar app.jar

@@ -14,5 +14,11 @@ public record AppProperties(
         @DefaultValue("10") int authAttemptsPerWindow,
         @DefaultValue("15m") Duration authWindow,
         /** Makes the salt returned for unknown usernames stable, so it does not reveal which users exist. Random per process if unset. */
-        @DefaultValue("") String saltPepper) {
+        @DefaultValue("") String saltPepper,
+        /** Where encrypted blobs are stored. */
+        @DefaultValue("blobs") String blobDir,
+        /** Largest encrypted blob (an image up to 10 MiB plus encryption overhead). */
+        @DefaultValue("10493952") long maxBlobBytes,
+        /** Total encrypted blob bytes one group may hold at a time. */
+        @DefaultValue("268435456") long groupBlobQuotaBytes) {
 }

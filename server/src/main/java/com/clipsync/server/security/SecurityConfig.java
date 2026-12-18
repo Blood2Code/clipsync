@@ -45,7 +45,7 @@ public class SecurityConfig {
                         .requestMatchers("/ws").permitAll() // authenticates itself with its first frame
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().permitAll()) // static web UI
-                .addFilterBefore(new BodyLimitFilter(props.maxPayloadBytes() + 4096L), UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new BodyLimitFilter(props.maxPayloadBytes() + 4096L, props.maxBlobBytes()), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new TokenAuthFilter(devices), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
