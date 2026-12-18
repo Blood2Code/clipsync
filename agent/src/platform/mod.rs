@@ -18,6 +18,7 @@ use linux as imp;
 
 pub use imp::{notify, open, prompt, set_autostart, SystemBoard};
 
+
 /// The device kind the server records ("mac", "windows", "linux").
 pub const KIND: &str = imp::KIND;
 /// What the OS calls its secret store, for messages.
@@ -64,4 +65,10 @@ pub(crate) fn mark_untrusted(path: &std::path::Path) -> std::io::Result<()> {
     }
     let _ = path;
     Ok(())
+}
+
+/// All three sign-in fields in one window (server, username, password) where the OS has an easy way to show one
+/// (Windows form, zenity). `None` = not available here: the caller asks field by field with [`prompt`].
+pub fn login_form(server: &str, user: &str) -> Option<Option<(String, String, String)>> {
+    imp::login_form(server, user)
 }

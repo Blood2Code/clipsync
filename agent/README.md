@@ -73,3 +73,9 @@ One codebase, three platforms; the OS-specific parts are in `src/platform/`.
 Linux needs a tray: GNOME shows it only with the AppIndicator extension. Build deps on Debian/Ubuntu:
 `libgtk-3-dev libayatana-appindicator3-dev libxdo-dev`. CI builds all three (`.github/workflows/agent.yml`); tag `agent-vX.Y.Z`
 to publish binaries as a GitHub release. Windows and Linux builds are unit-tested in CI but have not been run on real desktops yet.
+
+## Linux note
+
+GNOME hides tray icons by default. Install the "AppIndicator and KStatusNotifierItem Support" extension
+(`gnome-shell-extension-appindicator`) or ClipSync will run without a visible icon. KDE, XFCE, Cinnamon and MATE show it as is.
+The one-window sign-in form needs `zenity`; with only `kdialog` the three questions are asked one after the other (as on macOS).

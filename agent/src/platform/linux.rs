@@ -160,3 +160,18 @@ mod tests {
         assert!(!is_empty_clipboard_message(""));
     }
 }
+
+pub fn login_form(server: &str, user: &str) -> Option<Option<(String, String, String)>> {
+    let out = Command::new("zenity")
+        .args(["--forms", "--title=ClipSync", "--text=Sign in to ClipSync", "--separator=\n", "--add-entry=Server (https://…)", "--add-entry=Username", "--add-password=Password"])
+        .output()
+        .ok()?;
+    let _ = (server, user); // zenity forms cannot be prefilled
+    if !out.status.success() {
+        return Some(None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = text.split('\n');
+    let (s, u, p) = (lines.next()?.to_string(), lines.next()?.to_string(), lines.next()?.to_string());
+    Some(Some((s, u, p)))
+}
