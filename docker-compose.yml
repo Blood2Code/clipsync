@@ -30,8 +30,11 @@ services:
       HISTORY_LIMIT: ${HISTORY_LIMIT:-50}
       RETENTION: ${RETENTION:-24h}
       FORWARD_HEADERS_STRATEGY: ${FORWARD_HEADERS_STRATEGY:-none}
+    volumes:
+      - blobs:/data/blobs
     ports:
       - "127.0.0.1:${PORT:-8080}:8080"
 
 volumes:
   pgdata:
+  blobs:

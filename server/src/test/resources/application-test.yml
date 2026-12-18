@@ -6,3 +6,6 @@ spring:
 clipsync:
   max-payload-bytes: 20000
   auth-attempts-per-window: 1000
+  blob-dir: target/test-blobs
+  max-blob-bytes: 200000
+  group-blob-quota-bytes: 300000
