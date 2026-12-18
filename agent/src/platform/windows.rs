@@ -17,11 +17,31 @@ const CF_DIBV5: u32 = 17;
 
 /// Formats that password managers and Windows itself use to say "do not record this". Any of them present means private.
 /// (1Password, KeePass, Bitwarden and others set the first two; the third keeps a copy out of Windows' clipboard history.)
-const PRIVATE_FORMATS: [&str; 3] = [
-    "ExcludeClipboardContentFromMonitorProcessing",
-    "Clipboard Viewer Ignore",
-    "CanIncludeInClipboardHistory",
-];
+const PRIVATE_FORMATS: [&str; 2] = ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"];
+/// These carry a DWORD: 1 = fine, 0 = keep out of history / the cloud. Present with 0 or an unreadable value counts as private.
+const FLAG_FORMATS: [&str; 2] = ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
+
+/// The DWORD behind a registered clipboard format, if it can be read.
+fn dword(format: u32) -> Option<u32> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let mut value = None;
+        let handle = GetClipboardData(format);
+        if !handle.is_null() && GlobalSize(handle) >= 4 {
+            let p = GlobalLock(handle) as *const u32;
+            if !p.is_null() {
+                value = Some(p.read_unaligned());
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        value
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -45,6 +65,12 @@ impl Board for SystemBoard {
             let id = unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
             if id != 0 && available(id) {
                 types.push(crate::watch::PRIVATE_TYPES[0].to_string()); // reported as the same "private" marker
+            }
+        }
+        for name in FLAG_FORMATS {
+            let id = unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) };
+            if id != 0 && available(id) && dword(id) != Some(1) {
+                types.push(crate::watch::PRIVATE_TYPES[0].to_string());
             }
         }
         let text = if available(CF_UNICODETEXT) { arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) } else { None };

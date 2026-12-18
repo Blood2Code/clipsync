@@ -2,8 +2,8 @@
 //!
 //! There is no clipboard change counter on Linux, so the watcher compares what is on the clipboard with what it saw last.
 //! Password managers mark secrets with the `x-kde-passwordManagerHint` target; reading the list of targets needs
-//! `wl-paste` (Wayland) or `xclip` (X11). Without them private clips cannot be recognised, so keep "send this
-//! computer's clipboard" off if you copy passwords from a manager that does not wipe the clipboard quickly.
+//! `wl-paste` (Wayland) or `xclip` (X11). Without one of them private clips cannot be recognised, so the agent
+//! sends nothing (it fails closed) and tells the user which package to install. Receiving still works.
 
 use crate::watch::{Board, Snapshot};
 use std::collections::hash_map::DefaultHasher;
@@ -24,16 +24,18 @@ struct Seen {
 
 static SEEN: Mutex<Seen> = Mutex::new(Seen { hash: 0, count: 0 });
 
-/// The clipboard's advertised formats (MIME types), if wl-paste or xclip is installed.
-fn targets() -> Vec<String> {
+/// The clipboard's advertised formats (MIME types). None if neither wl-paste nor xclip is installed: then secrets
+/// cannot be told from ordinary text, and the caller must fail closed.
+fn targets() -> Option<Vec<String>> {
     let out = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         Command::new("wl-paste").arg("--list-types").output()
     } else {
         Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", "TARGETS"]).output()
     };
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
-        _ => Vec::new(),
+        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
+        Ok(_) => Some(Vec::new()), // the tool ran but there is nothing on the clipboard
+        Err(_) => None,
     }
 }
 
@@ -50,7 +52,7 @@ impl Board for SystemBoard {
         let mut h = DefaultHasher::new();
         match &text {
             Some(t) => t.hash(&mut h),
-            None => targets().hash(&mut h), // an image (or nothing): its list of formats is what we can compare cheaply
+            None => targets().unwrap_or_default().hash(&mut h), // an image (or nothing): its list of formats is what we can compare cheaply
         }
         let hash = h.finish();
         let mut seen = SEEN.lock().unwrap();
@@ -62,9 +64,20 @@ impl Board for SystemBoard {
     }
 
     fn snapshot(&self) -> Snapshot {
-        let types = targets();
+        // Fail closed: without the helper there is no way to see a password manager's "secret" marker,
+        // so everything counts as private and nothing leaves this computer.
+        let Some(mut types) = targets() else {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| notify("To send this computer's clipboard, install wl-clipboard (Wayland) or xclip (X11): ClipSync needs it to skip passwords."));
+            return Snapshot { types: vec![crate::watch::UNVERIFIABLE.to_string()], text: None, has_image: false };
+        };
         let has_image = types.iter().any(|t| t == "image/png");
-        Snapshot { text: text(), types, has_image }
+        let text = text();
+        // the clipboard may have changed between the two reads: look at the formats once more
+        if targets().is_some_and(|again| again != types) {
+            types.push(crate::watch::UNVERIFIABLE.to_string());
+        }
+        Snapshot { text, types, has_image }
     }
 
     fn read_image(&self) -> Option<image::RgbaImage> {
