@@ -129,7 +129,10 @@ pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Eve
             Decision::SendImage => {
                 let b = board.clone();
                 let img = tokio::task::spawn_blocking(move || b.read_image()).await.ok().flatten();
-                if let Some(img) = img {
+                // reading can take a moment: if the pasteboard changed meanwhile (a password manager may have put
+                // something private there) what was read is stale, so drop it; the next poll looks at the new content
+                let still_same = board.change_count() == cc && !board.snapshot().types.iter().any(|t| PRIVATE_TYPES.contains(&t.as_str()));
+                if let (Some(img), true) = (img, still_same) {
                     if send_image(&p, img, &tx, &mut stop).await == Sent::AuthFailed {
                         return;
                     }

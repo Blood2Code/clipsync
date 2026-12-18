@@ -163,14 +163,24 @@ impl Ctx {
             self.emit(Event::Clip { item, applied: false });
             return true;
         }
+        if meta.size > crate::image::MAX_IMAGE_BYTES as u64 {
+            self.emit(Event::Notice("An image was skipped: it is larger than 10 MB.".into()));
+            return false;
+        }
         let (p, sink, tx) = (self.p.clone(), self.sink.clone(), self.tx.clone());
         tokio::spawn(async move {
+            // at most two images are downloaded and decoded at the same time
+            static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let _slot = SLOTS.acquire().await;
             let result = async {
-                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob).await.map_err(|e| e.to_string())?;
+                // ciphertext is the image plus the header and one tag per 64 KiB chunk
+                let limit = meta.size as usize + 20 + (meta.size as usize / crate::blob::CHUNK + 1) * 16;
+                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob, limit).await.map_err(|e| e.to_string())?;
                 let key = p.key;
+                let (mime, w, h) = (meta.mime.clone(), meta.w, meta.h);
                 let img = tokio::task::spawn_blocking(move || {
                     let bytes = crate::blob::open(&key, &blob).map_err(str::to_string)?;
-                    crate::image::decode(&bytes)
+                    crate::image::decode(&bytes, &mime, w, h)
                 })
                 .await
                 .map_err(|e| e.to_string())??;

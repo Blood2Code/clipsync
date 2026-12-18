@@ -53,8 +53,11 @@ object Account {
     }
 
     /** HKDF-SHA256 with no salt, one output block (32 bytes). */
-    internal fun hkdf(ikm: ByteArray, info: String): ByteArray {
-        val extract = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(ByteArray(32), "HmacSHA256")) }
+    internal fun hkdf(ikm: ByteArray, info: String): ByteArray = hkdf(ikm, ByteArray(32), info)
+
+    /** With a salt (RFC 5869 extract step); an absent salt is a block of zeros, which is what the overload above passes. */
+    internal fun hkdf(ikm: ByteArray, salt: ByteArray, info: String): ByteArray {
+        val extract = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(if (salt.isEmpty()) ByteArray(32) else salt, "HmacSHA256")) }
         val prk = extract.doFinal(ikm)
         val expand = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(prk, "HmacSHA256")) }
         expand.update(info.toByteArray(Charsets.UTF_8))

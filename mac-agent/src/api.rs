@@ -219,7 +219,18 @@ pub async fn put_blob(server: &str, token: &str, id: &str, bytes: Vec<u8>) -> Po
     }
 }
 
-pub async fn get_blob(server: &str, token: &str, id: &str) -> Result<Vec<u8>, ApiError> {
-    let res = check(blob_client().get(format!("{server}/api/blobs/{id}")).bearer_auth(token).send().await.map_err(net)?).await?;
-    Ok(res.bytes().await.map_err(net)?.to_vec())
+/// Downloads a blob, refusing to hold more than `max_bytes` (a hostile or broken server must not fill memory).
+pub async fn get_blob(server: &str, token: &str, id: &str, max_bytes: usize) -> Result<Vec<u8>, ApiError> {
+    let mut res = check(blob_client().get(format!("{server}/api/blobs/{id}")).bearer_auth(token).send().await.map_err(net)?).await?;
+    if res.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Err(ApiError::Server("the image is larger than allowed".into()));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(net)? {
+        if out.len() + chunk.len() > max_bytes {
+            return Err(ApiError::Server("the image is larger than allowed".into()));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
