@@ -11,7 +11,7 @@ object FileNames {
         "chm", "dmg", "pkg", "mpkg", "apk", "ipa", "deb", "rpm", "iso", "img", "vhd", "vhdx", "xll", "xlam", "docm", "xlsm", "pptm", "terminal",
         "workflow", "webloc", "fileloc", "mobileconfig", "appimage", "run", "action", "gadget", "scpt", "scptd", "applescript", "py", "pyw",
     )
-    private val DEVICE = Regex("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", RegexOption.IGNORE_CASE)
+    private val DEVICE = Regex("^(con|prn|aux|nul|(com|lpt)[1-9\u00b9\u00b2\u00b3])$", RegexOption.IGNORE_CASE)
     private val FORMAT = listOf(
         0xad..0xad, 0x600..0x605, 0x61c..0x61c, 0x6dd..0x6dd, 0x70f..0x70f, 0x8e2..0x8e2, 0x180e..0x180e, 0x200b..0x200f, 0x2028..0x202e,
         0x2060..0x2064, 0x2066..0x206f, 0xfeff..0xfeff, 0xfff9..0xfffb, 0x110bd..0x110bd, 0x1bca0..0x1bca3, 0x1d173..0x1d17a, 0xe0001..0xe0001, 0xe0020..0xe007f,

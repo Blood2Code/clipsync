@@ -44,3 +44,24 @@ pub fn downloads_dir() -> std::path::PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
     home.join("Downloads").join("ClipSync")
 }
+
+/// Mark a received file as coming from the internet: Gatekeeper (macOS) and SmartScreen / Protected View (Windows) then warn
+/// before it runs. Linux has no such mark.
+pub(crate) fn mark_untrusted(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let value = format!("0081;{:x};ClipSync;", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+        let st = std::process::Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &value]).arg(path).status()?;
+        if !st.success() {
+            return Err(std::io::Error::other("xattr failed"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut ads = path.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+    }
+    let _ = path;
+    Ok(())
+}

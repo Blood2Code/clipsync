@@ -133,7 +133,7 @@ const RUNNABLE = new Set(['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'msp', 'mst'
   'dll', 'sys', 'inf', 'reg', 'chm', 'dmg', 'pkg', 'mpkg', 'apk', 'ipa', 'deb', 'rpm', 'iso', 'img', 'vhd', 'vhdx', 'xll', 'xlam', 'docm',
   'xlsm', 'pptm', 'terminal', 'workflow', 'webloc', 'fileloc', 'mobileconfig', 'appimage', 'run', 'action', 'gadget', 'scpt', 'scptd',
   'applescript', 'py', 'pyw']);
-const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const DEVICE = /^(con|prn|aux|nul|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
 // Unicode "Cf" code points plus line/paragraph separators, spelled out so no client needs a Unicode database
 const FORMAT: [number, number][] = [[0xad, 0xad], [0x600, 0x605], [0x61c, 0x61c], [0x6dd, 0x6dd], [0x70f, 0x70f], [0x8e2, 0x8e2], [0x180e, 0x180e],
   [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2064], [0x2066, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0x110bd, 0x110bd],

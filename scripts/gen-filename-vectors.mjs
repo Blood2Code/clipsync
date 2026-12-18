@@ -21,7 +21,7 @@ const RUNNABLE = new Set(['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'msp', 'mst'
   'dll', 'sys', 'inf', 'reg', 'chm', 'dmg', 'pkg', 'mpkg', 'apk', 'ipa', 'deb', 'rpm', 'iso', 'img', 'vhd', 'vhdx', 'xll', 'xlam', 'docm',
   'xlsm', 'pptm', 'terminal', 'workflow', 'webloc', 'fileloc', 'mobileconfig', 'appimage', 'run', 'action', 'gadget', 'scpt', 'scptd',
   'applescript', 'py', 'pyw']);
-const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const DEVICE = /^(con|prn|aux|nul|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
 const MAX = 120;
 const MAX_EXT = 16;
 const enc = new TextEncoder();
@@ -68,7 +68,7 @@ const inputs = [
   'invoice\u202Efdp.exe', 'a\u200Bb.txt', '\u202Egpj.exe', 'x\u0085y.txt', 'name\u00A0', '\u00A0\u3000hidden.txt', 'bom\uFEFF.sh',
   // long extensions and device names that only appear after cutting
   'doc.' + 'e'.repeat(200), 'a'.repeat(115) + '.exe', 'con' + ' '.repeat(130) + 'x', 'nul' + ' '.repeat(130) + '.txt', 'a'.repeat(117) + '.sh',
-  'tool.py', 'setup.MSI', 'photo.iso', 'macro.docm', 'readme.md',
+  'COM\u00b9.txt', 'lpt\u00b2.log', 'tool.py', 'a.pif', 'a.rpm', 'a.wsh', 'setup.MSI', 'photo.iso', 'macro.docm', 'readme.md',
 ];
 const vectors = inputs.map((input) => ({ input, expected: safeName(input) }));
 for (const v of vectors) {

@@ -213,6 +213,12 @@ impl Ctx {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let (path, mut file) = create_unique(&dir, &name).map_err(|e| e.to_string())?;
                     std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+                    drop(file);
+                    // mark it as downloaded from the internet, so the OS warns before running it; if that fails, keep nothing
+                    if let Err(e) = crate::platform::mark_untrusted(&path) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(format!("could not mark the file as downloaded: {e}"));
+                    }
                     Ok(path)
                 })
                 .await

@@ -172,8 +172,9 @@ pub fn safe_name(input: &str) -> String {
     let s_trim = s.trim_matches(|c| in_ranges(c, &TRIM));
     let mut s = s_trim.to_string();
     let base = s.split('.').next().unwrap_or("").trim_end_matches(|c| in_ranges(c, &TRIM)).to_ascii_lowercase();
+    let bc: Vec<char> = base.chars().collect();
     let device = matches!(base.as_str(), "con" | "prn" | "aux" | "nul")
-        || ((base.starts_with("com") || base.starts_with("lpt")) && base.len() == 4 && matches!(base.as_bytes()[3], b'1'..=b'9'));
+        || (bc.len() == 4 && (base.starts_with("com") || base.starts_with("lpt")) && matches!(bc[3], '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'));
     if device {
         s.insert(0, '_');
     }
