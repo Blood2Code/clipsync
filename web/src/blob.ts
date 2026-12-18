@@ -100,3 +100,53 @@ export function parseImageMeta(text: string): ImageMeta | null {
     return null;
   }
 }
+
+// ---- files: same blob, announced by "clipsync:file:v1:{json}" ----
+export const FILE_PREFIX = 'clipsync:file:v1:';
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+export interface FileMeta {
+  blob: string;
+  name: string; // as the sender called it: untrusted, always pass through safeName() before using it as a file name
+  mime: string;
+  size: number;
+}
+
+export function encodeFileMeta(m: FileMeta): string {
+  return FILE_PREFIX + JSON.stringify(m);
+}
+
+export function parseFileMeta(text: string): FileMeta | null {
+  if (!text.startsWith(FILE_PREFIX)) return null;
+  try {
+    const m = JSON.parse(text.slice(FILE_PREFIX.length));
+    const ok = typeof m.blob === 'string' && /^[0-9a-f-]{36}$/i.test(m.blob) && typeof m.name === 'string' && m.name.length <= 1000
+      && typeof m.mime === 'string' && m.mime.length <= 200 && Number.isInteger(m.size) && m.size >= 0 && m.size <= MAX_FILE_BYTES;
+    return ok ? m as FileMeta : null;
+  } catch {
+    return null;
+  }
+}
+
+const RUNNABLE = new Set(['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'ps1', 'vbs', 'vbe', 'js', 'jse', 'jar', 'app', 'command', 'sh',
+  'desktop', 'lnk', 'dmg', 'pkg', 'apk', 'reg', 'hta', 'cpl', 'dll', 'wsf', 'appimage', 'run']);
+const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/** A received file name made safe to save under. Defined by tests/vectors/filename.json (see scripts/gen-filename-vectors.mjs). */
+export function safeName(input: string): string {
+  const enc = new TextEncoder();
+  let s = [...input].map((c) => (/[\\/:*?"<>|]/.test(c) || c.codePointAt(0)! < 0x20 || c.codePointAt(0) === 0x7f ? '_' : c)).join('');
+  s = s.replace(/^[ .]+/, '').replace(/[ .]+$/, '');
+  if (DEVICE.test(s.split('.')[0])) s = '_' + s;
+  if (s === '') s = 'file';
+  if (enc.encode(s).length > 120) {
+    const dot = s.lastIndexOf('.');
+    const ext = dot > 0 ? s.slice(dot) : '';
+    const base = [...(dot > 0 ? s.slice(0, dot) : s)];
+    while (base.length && enc.encode(base.join('') + ext).length > 120) base.pop();
+    s = base.join('') + ext;
+  }
+  const dot = s.lastIndexOf('.');
+  if (dot > 0 && RUNNABLE.has(s.slice(dot + 1).toLowerCase())) s += '.download';
+  return s;
+}

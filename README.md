@@ -94,7 +94,7 @@ Open http://localhost:8080 (`localhost` counts as a secure context, so WebCrypto
 | `RETENTION` | 24h | clips older than this are deleted |
 | `PAIR_CODE_TTL` | 5m | pairing code lifetime |
 | `AUTH_ATTEMPTS`, `AUTH_WINDOW` | 10, 15m | login/register/prelogin/claim rate limit |
-| `BLOB_DIR`, `MAX_BLOB_BYTES`, `GROUP_BLOB_QUOTA_BYTES`, `USER_BLOB_QUOTA_BYTES` | `blobs`, 10 MiB + overhead, 256 MiB, 512 MiB | where encrypted images live (docker: the `blobs` volume), largest one, per-group and per-account totals |
+| `BLOB_DIR`, `MAX_BLOB_BYTES`, `GROUP_BLOB_QUOTA_BYTES`, `USER_BLOB_QUOTA_BYTES` | `blobs`, 25 MiB + overhead, 256 MiB, 512 MiB | where encrypted images live (docker: the `blobs` volume), largest one (images are capped at 10 MiB and files at 25 MiB by the clients), per-group and per-account totals |
 | `SALT_PEPPER` | random per start | keeps the fake salt for unknown usernames stable, so usernames cannot be probed. docker compose requires it; never change it later |
 | `FORWARD_HEADERS_STRATEGY` | none | `framework` behind a reverse proxy |
 
