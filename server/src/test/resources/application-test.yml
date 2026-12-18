@@ -1,0 +1,8 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:clipsync;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+clipsync:
+  max-payload-bytes: 20000
+  auth-attempts-per-window: 1000
