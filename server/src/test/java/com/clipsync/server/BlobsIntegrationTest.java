@@ -106,7 +106,7 @@ class BlobsIntegrationTest extends ApiTestSupport {
             }
             int created = 0;
             for (var f : futures) if (f.get() == 201) created++;
-            assertThat(created).isEqualTo(2); // quota 300000 holds exactly two of them
+            assertThat(created).isEqualTo(2); // the quota holds exactly two of them, however the requests interleave
         } finally {
             pool.shutdown();
         }
