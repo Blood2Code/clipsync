@@ -28,7 +28,20 @@ async function hkdf(master: Uint8Array<ArrayBuffer>, info: string): Promise<Uint
   return new Uint8Array(bits);
 }
 
+/** A server asking for cheaper hashing than ours would make the password easier to guess; absurd values would hang the tab. */
+export function checkKdf(kdf: Kdf): void {
+  const ints = [kdf.memoryKiB, kdf.iterations, kdf.parallelism].every(Number.isInteger);
+  if (!ints || kdf.memoryKiB < DEFAULT_KDF.memoryKiB || kdf.iterations < DEFAULT_KDF.iterations) {
+    throw new Error('The server asked for weaker password hashing than this page allows');
+  }
+  if (kdf.memoryKiB > 1_048_576 || kdf.iterations > 20 || kdf.parallelism < 1 || kdf.parallelism > 8) {
+    throw new Error('The server asked for unreasonable password hashing settings');
+  }
+}
+
 export async function deriveKeys(password: string, saltB64Url: string, kdf: Kdf = DEFAULT_KDF): Promise<DerivedKeys> {
+  checkKdf(kdf);
+  if (b64urlToBytes(saltB64Url).length !== 16) throw new Error('The server sent an invalid salt');
   const master = new Uint8Array(await argon2().argon2id({
     password: new TextEncoder().encode(password.normalize('NFKC')),
     salt: b64urlToBytes(saltB64Url),

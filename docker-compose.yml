@@ -24,6 +24,7 @@ services:
       DB_URL: jdbc:postgresql://db:5432/clipsync
       DB_USER: ${DB_USER:-clipsync}
       DB_PASSWORD: ${DB_PASSWORD}
+      SALT_PEPPER: ${SALT_PEPPER:?set SALT_PEPPER in .env (random string, keep it stable)}
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-true}
       MAX_PAYLOAD_BYTES: ${MAX_PAYLOAD_BYTES:-1048576}
       HISTORY_LIMIT: ${HISTORY_LIMIT:-50}
