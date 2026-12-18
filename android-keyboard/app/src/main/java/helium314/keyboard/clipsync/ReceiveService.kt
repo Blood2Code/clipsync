@@ -47,8 +47,9 @@ class ReceiveService : Service() {
             key = key,
             accountKey = accountKey,
             maxBytes = store.maxKb * 1024,
-            onClip = { _, text -> main.post { putOnClipboard(store, text) } },
-            onState = { state -> main.post { onState(store, state) } },
+            // events of a receiver whose session was replaced (sign-out, another account) are ignored
+            onClip = { _, text -> main.post { if (store.token() == token) putOnClipboard(store, text) } },
+            onState = { state -> main.post { if (store.token() == token) onState(store, state) } },
         ).also { it.start() }
         watchNetwork()
         return START_STICKY

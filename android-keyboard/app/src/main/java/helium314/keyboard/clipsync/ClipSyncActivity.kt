@@ -167,10 +167,13 @@ class ClipSyncActivity : ComponentActivity() {
     private fun finishSignIn(url: String, result: Result<Session.SignedIn>) {
         signIn.isEnabled = true
         result.onSuccess {
+            // a receiver of the previous session must not keep running (or write keys) next to the new one
+            ReceiveService.stop(this)
             Session.save(store, url, it)
             server.setText(url)
             password.setText("")
             toast(getString(R.string.clipsync_paired))
+            startReceiving()
         }.onFailure { toast(it.message ?: "") }
         refresh()
     }
