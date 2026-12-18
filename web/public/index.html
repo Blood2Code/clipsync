@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ClipSync</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>ClipSync</h1>
+    <span id="status" class="bad">offline</span>
+  </header>
+  <p id="error" role="alert" hidden></p>
+
+  <section id="login" hidden>
+    <form id="loginForm">
+      <label>Username <input id="username" autocomplete="username" required></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <section id="main" hidden>
+    <div id="keyBox">
+      <p>No encryption key on this browser. Open this page from the Mac menu ("Open web"), or paste the key:</p>
+      <form id="keyForm">
+        <input id="keyInput" autocomplete="off" placeholder="key (base64url)" required>
+        <button type="submit">Save key</button>
+      </form>
+      <p>First time and no Mac agent key yet? <button id="genKey" type="button" class="secondary">Create a new key</button></p>
+      <p class="hint">If the Mac agent already has a key, do not create a new one: open this page from its menu ("Open web") or paste that key, otherwise the devices cannot read each other's clips.</p>
+    </div>
+    <div id="pairBox" hidden>
+      <button id="pairBtn" type="button">Pair phone (show QR)</button>
+      <button id="copyKey" type="button" class="secondary">Copy key (for the Mac agent)</button>
+      <div id="qrWrap" hidden>
+        <canvas id="qr" width="320" height="320" aria-label="Pairing QR code"></canvas>
+        <p id="qrInfo" class="hint"></p>
+      </div>
+    </div>
+    <p id="empty" hidden>No clips yet. Copy something on your phone.</p>
+    <ul id="list"></ul>
+    <footer>
+      <button id="forgetKey" class="secondary">Forget key</button>
+      <button id="logout" class="secondary">Sign out</button>
+    </footer>
+  </section>
+</body>
+</html>

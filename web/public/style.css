@@ -1,0 +1,27 @@
+:root { color-scheme: light dark; --bg:#fff; --fg:#1b1b1f; --muted:#6b6b76; --card:#f4f4f7; --accent:#2f6fed; --bad:#c2410c; --ok:#15803d; }
+@media (prefers-color-scheme: dark) { :root { --bg:#16161a; --fg:#ececf1; --muted:#9a9aa6; --card:#222228; --accent:#6c9bff; --bad:#fb923c; --ok:#4ade80; } }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 760px; padding: 16px; font: 16px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { font-size: 1.3rem; margin: 0; }
+#status { font-size: .85rem; } #status.ok { color: var(--ok); } #status.bad { color: var(--bad); }
+#error { background: color-mix(in srgb, var(--bad) 18%, transparent); padding: 8px 12px; border-radius: 8px; }
+form { display: flex; flex-direction: column; gap: 10px; max-width: 360px; }
+#keyForm { flex-direction: row; max-width: none; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: .9rem; color: var(--muted); }
+input { padding: 9px 10px; border-radius: 8px; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); font: inherit; }
+#keyInput { flex: 1; }
+button { padding: 8px 14px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+button.secondary { background: transparent; color: var(--muted); border: 1px solid var(--muted); }
+button:disabled { opacity: .5; cursor: default; }
+ul { list-style: none; padding: 0; display: grid; gap: 10px; }
+li { background: var(--card); border-radius: 10px; padding: 10px 12px; }
+li.broken pre { color: var(--bad); }
+pre { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; font: .95rem/1.4 ui-monospace, monospace; max-height: 14em; overflow: auto; }
+.row { display: flex; gap: 8px; align-items: center; }
+time { flex: 1; font-size: .8rem; color: var(--muted); }
+footer { display: flex; gap: 8px; margin-top: 16px; }
+.hint { color: var(--muted); font-size: .85rem; }
+#pairBox { margin: 12px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+#qrWrap { flex-basis: 100%; }
+#qr { background: #fff; padding: 12px; border-radius: 10px; max-width: 100%; height: auto; }
