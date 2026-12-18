@@ -32,14 +32,29 @@ class ProcessTextActivity : Activity() {
     }
 }
 
-/** Share sheet entry (ACTION_SEND, text/plain). */
+/** Share sheet entry (ACTION_SEND, text/plain or an image). */
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-        report(Sender.send(this, text))
-        finish()
+        val uri = if (intent.type?.startsWith("image/") == true) streamUri() else null
+        if (uri == null) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+            report(Sender.send(this, text))
+            finish()
+            return
+        }
+        // reading, compressing and encrypting a photo takes a moment: not on the main thread
+        Toast.makeText(this, getString(R.string.clipsync_image_preparing), Toast.LENGTH_SHORT).show()
+        Thread {
+            val outcome = Sender.sendImage(this, uri)
+            runOnUiThread { report(outcome); finish() }
+        }.start()
     }
+
+    @Suppress("DEPRECATION")
+    private fun streamUri(): android.net.Uri? =
+        if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+        else intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri
 }
 
 /**
@@ -53,6 +68,16 @@ class ClipboardSendActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || done) return
         done = true
+        val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+        val imageUri = clip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }?.getItemAt(0)?.uri
+        if (imageUri != null && !isSensitive(clip.description)) {
+            Toast.makeText(this, getString(R.string.clipsync_image_preparing), Toast.LENGTH_SHORT).show()
+            Thread {
+                val outcome = Sender.sendImage(this, imageUri)
+                runOnUiThread { report(outcome); finish() }
+            }.start()
+            return
+        }
         report(readAndSend())
         finish()
     }

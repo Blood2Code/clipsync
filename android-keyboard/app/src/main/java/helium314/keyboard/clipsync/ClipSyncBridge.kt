@@ -22,6 +22,10 @@ object ClipSyncBridge {
         if (!store.keyboardAutoSend) return // off by default; do not even look at the clipboard
 
         val description = clip?.description
+        if (clip != null && description?.hasMimeType("image/*") == true && clip.itemCount > 0 && clip.getItemAt(0).uri != null) {
+            sendImage(context, clip, settings)
+            return
+        }
         val isText = description?.hasMimeType("text/*") == true && clip.itemCount > 0
         val text = if (isText) runCatching { clip.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull() else null
 
@@ -42,5 +46,28 @@ object ClipSyncBridge {
         if (decision != ClipPolicy.Decision.SEND || text == null) return
         if (dedupe.isDuplicate(text)) return
         Sender.send(context, text) // encrypts, queues (offline-safe) and delivers via WorkManager
+    }
+
+    private val imageDedupe = ClipPolicy.Deduper()
+    private val imageWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** A copied image: same privacy rules as text, then compress + encrypt + queue off the main thread. */
+    private fun sendImage(context: Context, clip: ClipData, settings: SettingsValues?) {
+        val store = Store(context)
+        val description = clip.description
+        val decision = ClipPolicy.decide(
+            ClipPolicy.Input(
+                featureEnabled = true, paused = store.paused, paired = store.isPaired(),
+                incognito = settings?.mIncognitoModeEnabled == true,
+                passwordField = settings?.mInputAttributes?.mIsPasswordField == true,
+                sensitiveClip = ClipboardManagerCompat.getClipSensitivity(description) == true,
+                receivedFromMac = ClipMarker.isMarked(description),
+                isText = true, text = "image", // only the privacy rules matter here
+            )
+        )
+        val uri = clip.getItemAt(0).uri ?: return
+        if (decision != ClipPolicy.Decision.SEND || imageDedupe.isDuplicate(uri.toString())) return
+        val app = context.applicationContext
+        imageWorker.execute { Sender.sendImage(app, uri) }
     }
 }

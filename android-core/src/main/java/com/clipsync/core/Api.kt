@@ -127,8 +127,8 @@ object Api {
         }
     }
 
-    /** Downloads ciphertext into [into]. @throws ApiException ("unauthorized" on 401, a readable message otherwise) */
-    fun getBlob(server: String, token: String, id: String, into: java.io.File, maxBytes: Long) {
+    /** Downloads ciphertext, refusing to hold more than [maxBytes]. @throws ApiException ("unauthorized" on 401, else readable) */
+    fun getBlob(server: String, token: String, id: String, maxBytes: Long): ByteArray {
         val c = URL("$server/api/blobs/$id").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
@@ -137,29 +137,23 @@ object Api {
             when (val status = c.responseCode) {
                 200 -> {
                     if (c.contentLengthLong > maxBytes) throw ApiException("The image is larger than allowed")
+                    val out = java.io.ByteArrayOutputStream()
                     c.inputStream.use { input ->
-                        into.outputStream().use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                total += n
-                                if (total > maxBytes) throw ApiException("The image is larger than allowed")
-                                out.write(buf, 0, n)
-                            }
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > maxBytes) throw ApiException("The image is larger than allowed")
+                            out.write(buf, 0, n)
                         }
                     }
+                    return out.toByteArray()
                 }
                 401 -> throw ApiException("unauthorized")
                 404 -> throw ApiException("The image expired and was removed from the server")
                 else -> throw ApiException("Server answered HTTP $status")
             }
-        } catch (e: ApiException) {
-            into.delete()
-            throw e
         } catch (e: IOException) {
-            into.delete()
             throw ApiException("Cannot download the image: ${e.message ?: "network error"}")
         } finally {
             c.disconnect()

@@ -11,7 +11,7 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 | `mac-agent/` | Rust menu-bar app, see [mac-agent/README.md](mac-agent/README.md) | ✅ stage 2 |
 | `android-keyboard/` | The Android app: a HeliBoard keyboard fork with ClipSync built in, see [android-keyboard/CLIPSYNC.md](android-keyboard/CLIPSYNC.md) | ✅ stages 3-4 |
 | `android-core/` | shared Android library: keys, crypto, API, offline queue, send rules | ✅ |
-| `tests/vectors/` | shared crypto test vectors (AES-GCM clips, password → keys) | ✅ |
+| `tests/vectors/` | shared crypto test vectors (AES-GCM clips, password → keys, image blobs) | ✅ |
 
 ## Features
 
@@ -19,7 +19,10 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 - Mac → phone: Mac agent menu "Send my Mac clipboard to phone" + the phone's "Receive clips from the Mac" switch. Both off by default.
 - Sign in on every device with the same username and password. QR pairing is an optional shortcut.
 - The web page lists your devices and groups; move a device to another group with one click.
-- Still to do: images and files, Windows and Linux apps.
+- Images (up to 10 MB): copy an image on the Mac or the phone, or paste/drop one on the web page; it appears on the others.
+  PNG screenshots are re-encoded as lossless WebP, photos stay JPEG/WebP, and a 240 px preview arrives first. The bytes travel
+  as one raw encrypted blob (no base64, no JSON) over a separate endpoint; see `tests/vectors/blob.json` for the format.
+- Still to do: files, Windows and Linux apps.
 
 ## Security model
 
@@ -38,6 +41,10 @@ key, then unwraps the key of its group. Clips are AES-256-GCM encrypted with the
 The exact steps and test data are in `scripts/gen-account-vectors.mjs` and `tests/vectors/account.json`; the web page, the
 Mac agent and Android all reproduce them byte for byte.
 
+- **Images and other blobs ("CSB1").** `blob = "CSB1" || salt(16) || chunks`; the key is `HKDF(group key, salt, "clipsync/v2/blob")`, each
+  64 KiB chunk is AES-256-GCM with a counter nonce plus a "last chunk" flag, and the blob id is authenticated as associated data.
+  So a cut-off, reordered or swapped blob (another image, or one announced under a different id) fails to decrypt instead of showing the wrong picture.
+  An image clip is an ordinary encrypted text clip (`clipsync:image:v1:{json}`) holding the blob id, size, type and a small preview.
 - **Your password is also your key.** If you forget it, old clips cannot be recovered. Use at least 12 characters: whoever gets
   a copy of the server database could guess passwords offline (Argon2id makes each guess expensive, not impossible).
 - **Clients refuse weak settings.** A server that asks for cheaper Argon2 parameters than the built-in minimum is rejected.
@@ -86,6 +93,7 @@ Open http://localhost:8080 (`localhost` counts as a secure context, so WebCrypto
 | `RETENTION` | 24h | clips older than this are deleted |
 | `PAIR_CODE_TTL` | 5m | pairing code lifetime |
 | `AUTH_ATTEMPTS`, `AUTH_WINDOW` | 10, 15m | login/register/prelogin/claim rate limit |
+| `BLOB_DIR`, `MAX_BLOB_BYTES`, `GROUP_BLOB_QUOTA_BYTES`, `USER_BLOB_QUOTA_BYTES` | `blobs`, 10 MiB + overhead, 256 MiB, 512 MiB | where encrypted images live (docker: the `blobs` volume), largest one, per-group and per-account totals |
 | `SALT_PEPPER` | random per start | keeps the fake salt for unknown usernames stable, so usernames cannot be probed. docker compose requires it; never change it later |
 | `FORWARD_HEADERS_STRATEGY` | none | `framework` behind a reverse proxy |
 
@@ -105,6 +113,7 @@ All JSON. Authenticated calls send `Authorization: Bearer <device token>`. Error
 | `POST /api/pair/start` | auth. Returns `{code,expiresAt}` |
 | `POST /api/pair/claim` `{code,deviceName,kind}` | no auth. One-time. Returns `{token,deviceId,groupId}` |
 | `POST /api/clips` `{id(UUID),payload,createdAt,groupId?}` | 201 new, 200 duplicate id, 413 too large, 409 `wrong_group` if `groupId` is not the device's group (stale key) |
+| `PUT /api/blobs/{id}` (raw `application/octet-stream`), `GET`, `DELETE` | encrypted image bytes, group-scoped. 413 `blob_too_large` / `quota_exceeded`, 429 `too_many_uploads` (4 at once per account). Removed after `RETENTION` |
 | `GET /api/clips?limit=50`, `DELETE /api/clips/{id}` | the device's group only, newest first |
 | `WS /ws` | see below |
 

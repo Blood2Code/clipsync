@@ -18,6 +18,13 @@ object ClipMarker {
         return clip
     }
 
+    /** An image received from another device, shared through [uri] (a FileProvider URI). */
+    fun newMarkedImageClip(resolver: android.content.ContentResolver, uri: android.net.Uri): ClipData {
+        val clip = ClipData.newUri(resolver, "ClipSync image", uri)
+        clip.description.extras = PersistableBundle().apply { putBoolean(EXTRA_RECEIVED, true) }
+        return clip
+    }
+
     fun isMarked(description: ClipDescription?): Boolean =
         description?.extras?.getBoolean(EXTRA_RECEIVED, false) == true
 }

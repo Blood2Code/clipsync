@@ -23,6 +23,8 @@ class Receiver(
     private val maxBytes: Int,
     private val onClip: (id: String, text: String) -> Unit,
     private val onState: (State) -> Unit,
+    /** An image clip: called with the decrypted, checked image bytes (off the main thread). */
+    private val onImage: (id: String, meta: Blob.ImageMeta, bytes: ByteArray) -> Unit = { _, _, _ -> },
 ) {
     sealed interface State {
         data object Connecting : State
@@ -113,7 +115,28 @@ class Receiver(
             onState(State.Notice("A clip from the Mac was skipped: it is larger than your limit"))
             return
         }
+        val image = Blob.parseImageMeta(text)
+        if (image != null) {
+            if (apply) scheduler.execute { fetchImage(id, image) }
+            return
+        }
         if (apply) onClip(id, text)
+    }
+
+    /** Download, authenticate (the blob id is bound into the encryption) and sanity-check, then hand over the bytes. */
+    private fun fetchImage(id: String, meta: Blob.ImageMeta) {
+        try {
+            val blob = Api.getBlob(serverUrl, token, meta.blob, Blob.maxBlobBytes(meta.size))
+            val bytes = Blob.open(key, meta.blob, blob)
+            Images.check(bytes, meta)
+            onImage(id, meta, bytes)
+        } catch (e: Api.ApiException) {
+            if (e.message == "unauthorized") onState(State.AuthFailed) else onState(State.Notice(e.message ?: "Could not receive an image"))
+        } catch (e: Blob.BlobException) {
+            onState(State.Notice("An image from another device could not be verified"))
+        } catch (e: Images.ImageException) {
+            onState(State.Notice(e.message ?: "An image was refused"))
+        }
     }
 
     private inner class Listener : WebSocketListener() {

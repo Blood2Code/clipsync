@@ -84,7 +84,19 @@ SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-only
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
+
+        <!-- ClipSync: images received from other devices are shared with the pasting app through this provider -->
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clipsync.files"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/clipsync_paths" />
+        </provider>
 
         <!-- ClipSync: Quick Settings tile opens this; it reads the clipboard once it has focus -->
         <activity android:name="helium314.keyboard.clipsync.ClipboardSendActivity"
