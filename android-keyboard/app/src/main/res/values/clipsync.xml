@@ -2,26 +2,32 @@
 <resources>
     <string name="clipsync_title" translatable="false">ClipSync</string>
     <string name="clipsync_summary" translatable="false">Copy → Mac (encrypted)</string>
-    <string name="clipsync_intro" translatable="false">When this is on, every text you copy is encrypted on the phone and sent to your Mac. It is off by default. Nothing is sent from password fields, in incognito mode, or when the copied item is marked sensitive. What you type is never sent, only what you copy.</string>
+    <string name="clipsync_intro" translatable="false">Sign in with the same username and password as on the web page. Your password makes the encryption key on this phone; the server never sees it. When automatic sending is on, every text you copy is encrypted and sent to your other devices in the same group. It is off by default. Nothing is sent from password fields, in incognito mode, or when the copied item is marked sensitive. What you type is never sent, only what you copy.</string>
     <string name="clipsync_enable" translatable="false">Send copied text to my Mac automatically</string>
-    <string name="clipsync_scan" translatable="false">Scan pairing QR</string>
-    <string name="clipsync_unpair" translatable="false">Unpair</string>
+    <string name="clipsync_scan" translatable="false">Or scan a pairing QR instead</string>
+    <string name="clipsync_username" translatable="false">Username</string>
+    <string name="clipsync_password" translatable="false">Password</string>
+    <string name="clipsync_signin" translatable="false">Sign in</string>
+    <string name="clipsync_signing_in" translatable="false">Signing in… (a few seconds)</string>
+    <string name="clipsync_default_server" translatable="false">https://clipboard.joinlab.uz</string>
+    <string name="clipsync_group" translatable="false">Group: %1$s</string>
+    <string name="clipsync_unpair" translatable="false">Sign out</string>
     <string name="clipsync_server_label" translatable="false">Server</string>
     <string name="clipsync_max_kb" translatable="false">Max clip size (KB)</string>
     <string name="clipsync_save" translatable="false">Save</string>
-    <string name="clipsync_scan_prompt" translatable="false">Scan the QR shown by the Mac agent or the web page</string>
-    <string name="clipsync_status_not_paired" translatable="false">○ Not paired. Scan the QR from your Mac.</string>
+    <string name="clipsync_scan_prompt" translatable="false">Scan the QR shown by the web page or the Mac agent</string>
+    <string name="clipsync_status_not_paired" translatable="false">○ Not signed in. Enter your username and password.</string>
     <string name="clipsync_status_checking" translatable="false">◌ Checking…</string>
-    <string name="clipsync_status_connected" translatable="false">● Connected: %1$s</string>
+    <string name="clipsync_status_connected" translatable="false">● Signed in as %2$s on %1$s</string>
     <string name="clipsync_status_offline" translatable="false">⚠ Cannot reach the server (clips are queued)</string>
-    <string name="clipsync_status_rejected" translatable="false">⚠ The server rejected this device. Pair again.</string>
+    <string name="clipsync_status_rejected" translatable="false">⚠ The server rejected this device. Sign in again.</string>
     <string name="clipsync_queue" translatable="false">Queued: %1$d</string>
     <string name="clipsync_last" translatable="false">Last result: %1$s</string>
     <string name="clipsync_pairing" translatable="false">Pairing…</string>
-    <string name="clipsync_paired" translatable="false">Paired ✓</string>
-    <string name="clipsync_unpaired" translatable="false">Unpaired</string>
+    <string name="clipsync_paired" translatable="false">Signed in ✓</string>
+    <string name="clipsync_unpaired" translatable="false">Signed out</string>
     <string name="clipsync_saved" translatable="false">Saved</string>
-    <string name="clipsync_pair_first" translatable="false">Pair with your Mac first</string>
+    <string name="clipsync_pair_first" translatable="false">Sign in first</string>
     <string name="clipsync_bad_kb" translatable="false">Enter a whole number of KB, e.g. 700</string>
     <string name="clipsync_toast_sent" translatable="false">Sent to your Mac</string>
     <string name="clipsync_send_text" translatable="false">Send to Mac</string>
@@ -34,7 +40,7 @@
     <string name="clipsync_recv_reconnecting" translatable="false">Reconnecting…</string>
     <string name="clipsync_recv_channel" translatable="false">Receiving from the Mac</string>
     <string name="clipsync_recv_last_received" translatable="false">Received from the Mac ✓</string>
-    <string name="clipsync_recv_need_pair" translatable="false">Pair with your Mac first</string>
+    <string name="clipsync_recv_need_pair" translatable="false">Sign in first</string>
     <string name="clipsync_err_clipboard_empty" translatable="false">The clipboard is empty</string>
     <string name="clipsync_err_sensitive" translatable="false">The copied item is marked sensitive, so it was not sent</string>
 </resources>
