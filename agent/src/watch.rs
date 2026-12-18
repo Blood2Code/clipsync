@@ -240,6 +240,9 @@ async fn send_file(p: &Params, path: &std::path::Path, tx: &mpsc::UnboundedSende
     if meta_fs.len() > crate::blob::MAX_FILE_BYTES {
         return skip("files over 25 MB cannot be sent");
     }
+    if meta_fs.len() > 2 * 1024 * 1024 {
+        let _ = tx.send(Event::Notice(format!("Sending \"{name}\" ({:.1} MB)…", meta_fs.len() as f64 / 1048576.0)));
+    }
     let key = p.key;
     let path = path.to_path_buf();
     let name_for_meta = name.clone();

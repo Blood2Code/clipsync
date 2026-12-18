@@ -79,3 +79,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(path, plist).map_err(|e| e.to_string())
 }
+
+pub fn login_form(_server: &str, _user: &str) -> Option<Option<(String, String, String)>> {
+    None // osascript dialogs have a single field: asked one after the other
+}

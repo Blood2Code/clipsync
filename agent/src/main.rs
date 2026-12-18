@@ -211,7 +211,6 @@ impl App {
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         if self.signed_in() {
-            let _ = menu.append(&CheckMenuItem::with_id("pause", "Pause", true, self.cfg.paused, None));
             let recent = Submenu::new("Recent clips", true);
             if self.history.is_empty() {
                 let _ = recent.append(&item("none", "(nothing yet)", false));
@@ -224,7 +223,11 @@ impl App {
                 let _ = recent.append(&item(&format!("clip:{i}"), &line, true));
             }
             let _ = menu.append(&recent);
-            let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Send this computer's clipboard to my other devices", true, self.cfg.send_mac_clipboard, None));
+            let _ = menu.append(&item("files", "Open received files folder", true));
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Share this computer's clipboard", true, self.cfg.send_mac_clipboard, None));
+            let _ = menu.append(&CheckMenuItem::with_id("pause", "Pause syncing", true, self.cfg.paused, None));
+            let _ = menu.append(&PredefinedMenuItem::separator());
             let _ = menu.append(&item("web", "Open web", true));
             let _ = menu.append(&item("qr", "Pair phone (show QR)…", true));
         } else {
@@ -235,6 +238,7 @@ impl App {
         let settings = Submenu::new("Settings", true);
         let _ = settings.append(&item("server", &format!("Server: {}", if self.cfg.server_url.is_empty() { "not set" } else { &self.cfg.server_url }), true));
         let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
+        let _ = settings.append(&item("files", &format!("Received files: {}", platform::downloads_dir().display()), true));
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
         if self.signed_in() {
             let _ = settings.append(&PredefinedMenuItem::separator());
@@ -265,10 +269,17 @@ impl App {
         let (server, user) = (self.cfg.server_url.clone(), self.cfg.username.clone());
         std::thread::spawn(move || {
             let info = |m: &str| { let _ = proxy.send_event(UserEvent::Info(m.to_string())); };
-            let Some(url) = prompt("Server URL (https://…)", &server, false) else { return };
+            let (url, username, password) = match platform::login_form(&server, &user) {
+                Some(Some(t)) => t,
+                Some(None) => return, // cancelled
+                None => {
+                    let Some(url) = prompt("Server URL (https://…)", &server, false) else { return };
+                    let Some(username) = prompt("Username", &user, false) else { return };
+                    let Some(password) = prompt("Password", "", true) else { return };
+                    (url, username, password)
+                }
+            };
             let url = match config::normalize_server_url(&url) { Ok(u) => u, Err(e) => return info(&e) };
-            let Some(username) = prompt("Username", &user, false) else { return };
-            let Some(password) = prompt("Password", "", true) else { return };
             let device = platform::device_name();
             // the password is turned into keys right here (about a second); only a derived value reaches the server
             match handle.block_on(auth::sign_in(&url, username.trim(), &password, &device)) {
@@ -337,6 +348,11 @@ impl App {
                 self.start_watch();
             }
             "web" => open(&self.cfg.server_url),
+            "files" => {
+                let dir = platform::downloads_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open(&dir.to_string_lossy());
+            }
             "qr" => self.show_qr(),
             "server" => {
                 let proxy = self.proxy.clone();

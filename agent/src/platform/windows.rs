@@ -135,3 +135,40 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     // deleting a value that is not there is fine
     if out.status.success() || !on { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
+
+pub fn login_form(server: &str, user: &str) -> Option<Option<(String, String, String)>> {
+    const SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'ClipSync - sign in'; $f.Width = 420; $f.Height = 280; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true
+$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+function Row($label, $top, $text, $hidden) {
+  $l = New-Object System.Windows.Forms.Label; $l.Text = $label; $l.Left = 12; $l.Top = $top; $l.Width = 380
+  $t = New-Object System.Windows.Forms.TextBox; $t.Text = $text; $t.Left = 12; $t.Top = $top + 20; $t.Width = 380
+  if ($hidden) { $t.UseSystemPasswordChar = $true }
+  $f.Controls.AddRange(@($l, $t)); return $t
+}
+$s = Row 'Server (https://...)' 12 $env:CS_SERVER $false
+$u = Row 'Username' 66 $env:CS_USER $false
+$p = Row 'Password' 120 '' $true
+$ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Sign in'; $ok.Left = 232; $ok.Top = 180; $ok.DialogResult = 'OK'
+$c = New-Object System.Windows.Forms.Button; $c.Text = 'Cancel'; $c.Left = 317; $c.Top = 180; $c.DialogResult = 'Cancel'
+$f.AcceptButton = $ok; $f.CancelButton = $c; $f.Controls.AddRange(@($ok, $c))
+$f.Add_Shown({ $f.Activate(); if ($u.Text -eq '') { $u.Focus() } else { $p.Focus() } })
+if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($s.Text + "`n" + $u.Text + "`n" + $p.Text) } else { exit 1 }
+"#;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT])
+        .env("CS_SERVER", server)
+        .env("CS_USER", user)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return Some(None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r').to_string());
+    Some(Some((lines.next()?, lines.next()?, lines.next()?)))
+}
