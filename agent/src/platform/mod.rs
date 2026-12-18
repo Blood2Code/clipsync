@@ -33,3 +33,14 @@ pub(crate) fn read_clipboard_image() -> Option<image::RgbaImage> {
     let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
     image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
 }
+
+/// Files copied in the file manager (Finder, Explorer, Nautilus...), as paths. Empty if the clipboard holds no files.
+pub(crate) fn read_clipboard_files() -> Vec<std::path::PathBuf> {
+    arboard::Clipboard::new().ok().and_then(|mut c| c.get().file_list().ok()).unwrap_or_default()
+}
+
+/// Where received files are saved: ~/Downloads/ClipSync.
+pub fn downloads_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into());
+    home.join("Downloads").join("ClipSync")
+}

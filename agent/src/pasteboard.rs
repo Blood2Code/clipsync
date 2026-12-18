@@ -40,6 +40,12 @@ impl ClipSink for Pasteboard {
         Ok(())
     }
 
+    fn set_files(&self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        with_clipboard(|c| c.set().file_list(paths))?;
+        OWN_CHANGE.store(SystemBoard.change_count(), Ordering::SeqCst);
+        Ok(())
+    }
+
     fn set_image(&self, img: &image::RgbaImage) -> Result<(), String> {
         let data = arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: std::borrow::Cow::Borrowed(img.as_raw()) };
         with_clipboard(|c| c.set_image(data))?;

@@ -17,6 +17,10 @@ pub trait ClipSink: Send + Sync {
     fn set_image(&self, _image: &image::RgbaImage) -> Result<(), String> {
         Err("this clipboard cannot take images".into())
     }
+    /// Put saved files on the clipboard so they can be pasted into a folder.
+    fn set_files(&self, _paths: &[std::path::PathBuf]) -> Result<(), String> {
+        Err("this clipboard cannot take files".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +139,9 @@ impl Ctx {
         if let Some(meta) = crate::blob::parse_image_meta(&text) {
             return self.handle_image(dto, meta, apply);
         }
+        if let Some(meta) = crate::blob::parse_file_meta(&text) {
+            return self.handle_file(dto, meta, apply);
+        }
         let applied = if apply {
             match self.sink.set_text(&text) {
                 Ok(()) => true,
@@ -154,7 +161,79 @@ impl Ctx {
     }
 }
 
+/// A new file inside [dir] that never overwrites anything: "name.pdf", then "name (1).pdf", ...
+fn create_unique(dir: &std::path::Path, name: &str) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    use std::io::ErrorKind;
+    let (stem, ext) = match name.rfind('.') {
+        Some(d) if d > 0 => (&name[..d], &name[d..]),
+        _ => (name, ""),
+    };
+    for n in 0..1000 {
+        let candidate = if n == 0 { name.to_string() } else { format!("{stem} ({n}){ext}") };
+        let path = dir.join(&candidate);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o644); // never executable
+        }
+        match opts.open(&path) {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(ErrorKind::AlreadyExists, "too many files with this name"))
+}
+
 impl Ctx {
+    /// A file clip: fetched, decrypted, saved under a safe name in ~/Downloads/ClipSync, then put on the clipboard as a file.
+    fn handle_file(&self, dto: &ClipDto, meta: crate::blob::FileMeta, apply: bool) -> bool {
+        let shown = crate::blob::safe_name(&meta.name);
+        let item = ClipItem { id: dto.id.clone(), text: format!("📎 {shown}"), created_at: dto.created_at.clone() };
+        if !apply {
+            self.emit(Event::Clip { item, applied: false });
+            return true;
+        }
+        let (p, sink, tx) = (self.p.clone(), self.sink.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let _slot = SLOTS.acquire().await;
+            let result = async {
+                let limit = meta.size as usize + 20 + (meta.size as usize / crate::blob::CHUNK + 1) * 16;
+                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob, limit).await.map_err(|e| e.to_string())?;
+                let (key, blob_id, name) = (p.key, meta.blob.clone(), shown.clone());
+                let path = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
+                    let bytes = crate::blob::open(&key, &blob_id, &blob).map_err(str::to_string)?;
+                    if bytes.len() as u64 != meta.size {
+                        return Err("the file does not match its description".into());
+                    }
+                    let dir = crate::platform::downloads_dir();
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let (path, mut file) = create_unique(&dir, &name).map_err(|e| e.to_string())?;
+                    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+                    Ok(path)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                sink.set_files(std::slice::from_ref(&path))?;
+                Ok::<_, String>(path)
+            }
+            .await;
+            match result {
+                Ok(path) => {
+                    let _ = tx.send(Event::Notice(format!("Received {} (saved in {})", item.text, path.parent().map(|d| d.display().to_string()).unwrap_or_default())));
+                    let _ = tx.send(Event::Clip { item, applied: true });
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Notice(format!("Could not receive a file: {e}")));
+                }
+            }
+        });
+        true
+    }
+
     /// An image clip: the clip itself is tiny; the bytes are fetched, decrypted and put on the pasteboard in the background.
     fn handle_image(&self, dto: &ClipDto, meta: crate::blob::ImageMeta, apply: bool) -> bool {
         let label = format!("🖼 Image {}×{}", meta.w, meta.h);

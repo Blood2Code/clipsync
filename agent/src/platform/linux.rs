@@ -75,7 +75,7 @@ impl Board for SystemBoard {
         let Some(mut types) = targets() else {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| notify("To send this computer's clipboard, install wl-clipboard (Wayland) or xclip (X11): ClipSync needs it to skip passwords."));
-            return Snapshot { types: vec![crate::watch::UNVERIFIABLE.to_string()], text: None, has_image: false };
+            return Snapshot { types: vec![crate::watch::UNVERIFIABLE.to_string()], text: None, has_image: false, files: Vec::new() };
         };
         let has_image = types.iter().any(|t| t == "image/png");
         let text = text();
@@ -84,7 +84,7 @@ impl Board for SystemBoard {
         if targets().as_ref() != Some(&types) || (text.is_some() && types.is_empty()) {
             types.push(crate::watch::UNVERIFIABLE.to_string());
         }
-        Snapshot { text, types, has_image }
+        Snapshot { text, types, has_image, files: super::read_clipboard_files() }
     }
 
     fn read_image(&self) -> Option<image::RgbaImage> {

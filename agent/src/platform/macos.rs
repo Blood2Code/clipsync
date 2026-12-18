@@ -24,7 +24,7 @@ impl Board for SystemBoard {
         let types: Vec<String> = pb.types().map(|a| a.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
         let text = pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
         let has_image = types.iter().any(|t| t == "public.png" || t == "public.tiff");
-        Snapshot { types, text, has_image }
+        Snapshot { types, text, has_image, files: super::read_clipboard_files() }
     }
 
     fn read_image(&self) -> Option<image::RgbaImage> {
