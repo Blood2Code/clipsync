@@ -16,11 +16,24 @@ object Images {
 
     private const val MAX_SIDE = 16_384
     private const val MAX_PIXELS = 64_000_000L
+    private const val REENCODE_MAX_PIXELS = 16_000_000L
     private const val THUMB_SIDE = 240
     private val MIMES = setOf("image/webp", "image/jpeg", "image/png", "image/gif")
 
+    /**
+     * Only `content://` URIs of other apps may be read: never a file path, and never this app's own providers
+     * (the clipboard history, received images, gesture data), which another app could point us at.
+     */
+    fun checkSource(context: Context, uri: Uri) {
+        val authority = uri.authority
+        if (uri.scheme != "content" || authority == null) throw ImageException("Only shared images can be sent")
+        val provider = context.packageManager.resolveContentProvider(authority, 0)
+        if (provider == null || provider.packageName == context.packageName) throw ImageException("Only shared images can be sent")
+    }
+
     /** The bytes behind a content URI, at most 10 MB. */
     fun read(context: Context, uri: Uri): ByteArray {
+        checkSource(context, uri)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream()
@@ -64,16 +77,21 @@ object Images {
         val head = header(original)
         var bytes = original
         var mime = head.mime
-        if (mime == "image/png" && Build.VERSION.SDK_INT >= 30) {
-            val bmp = BitmapFactory.decodeByteArray(original, 0, original.size)
-            if (bmp != null) {
-                val out = ByteArrayOutputStream()
-                @Suppress("DEPRECATION")
-                if (bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, out) && out.size() < original.size * 0.9) {
-                    bytes = out.toByteArray()
-                    mime = "image/webp"
+        // Re-encoding needs the whole bitmap in memory (4 bytes a pixel): only for moderate sizes, else send the PNG as it is
+        if (mime == "image/png" && Build.VERSION.SDK_INT >= 30 && head.w.toLong() * head.h <= REENCODE_MAX_PIXELS) {
+            try {
+                val bmp = BitmapFactory.decodeByteArray(original, 0, original.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+                if (bmp != null) {
+                    val out = ByteArrayOutputStream()
+                    @Suppress("DEPRECATION")
+                    if (bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, out) && out.size() < original.size * 0.9) {
+                        bytes = out.toByteArray()
+                        mime = "image/webp"
+                    }
+                    bmp.recycle()
                 }
-                bmp.recycle()
+            } catch (e: OutOfMemoryError) {
+                // keep the original PNG
             }
         }
         return Prepared(bytes, mime, head.w, head.h, thumbnail(original, head))

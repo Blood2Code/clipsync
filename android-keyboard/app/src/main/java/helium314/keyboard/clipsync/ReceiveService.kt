@@ -70,8 +70,8 @@ class ReceiveService : Service() {
         val dir = java.io.File(cacheDir, "clipsync-images").apply { mkdirs() }
         // keep only the latest few: received images are not an archive
         dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
-        val ext = meta.mime.substringAfter('/').replace("jpeg", "jpg")
-        val file = java.io.File(dir, "$id.$ext") // the id is a server-checked UUID, never a path
+        val ext = when (meta.mime) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/gif" -> "gif"; else -> "webp" }
+        val file = java.io.File(dir, "${java.util.UUID.randomUUID()}.$ext") // a name made here, nothing from the network
         file.writeBytes(bytes)
         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.clipsync.files", file)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
