@@ -1,7 +1,7 @@
 import { decrypt, encrypt, bytesToB64Url, b64urlToBytes, importRaw } from './crypto.js';
 import { MIN_PASSWORD_LENGTH, deriveKeys, newAccount, randomKey, unwrapKey, wrapKey, type Kdf } from './account.js';
 import { pairUri } from './pairing.js';
-import { encodeImageMeta, openBlob, parseImageMeta, sealBlob, type ImageMeta } from './blob.js';
+import { MAX_FILE_BYTES, encodeFileMeta, encodeImageMeta, openBlob, parseFileMeta, parseImageMeta, safeName, sealBlob, type FileMeta, type ImageMeta } from './blob.js';
 import { prepareImage, toPng } from './image.js';
 // @ts-expect-error vendored ES module without type declarations
 import { qrcode as makeQr } from '../vendor/qrcode.mjs';
@@ -117,9 +117,11 @@ async function addClip(clip: ClipDto, prepend: boolean): Promise<void> {
     catch { text.textContent = '⚠ cannot decrypt'; li.classList.add('broken'); }
   }
   const image = plain === null ? null : parseImageMeta(plain);
+  const file = plain === null || image ? null : parseFileMeta(plain);
 
   const meta = el('time', { textContent: new Date(clip.createdAt).toLocaleString() });
   const copy = el('button', { textContent: image ? 'Copy image' : 'Copy', disabled: li.classList.contains('broken') || !groupKey });
+  if (file) copy.hidden = true; // a file cannot be copied to the clipboard from a web page: Save it instead
   const flash = (label: string) => { copy.textContent = label; setTimeout(() => (copy.textContent = image ? 'Copy image' : 'Copy'), 1200); };
   const view = el('div');
   const extra: HTMLElement[] = [];
@@ -156,6 +158,23 @@ async function addClip(clip: ClipDto, prepend: boolean): Promise<void> {
       flash('Copied ✓');
     }));
     extra.push(open, save);
+  } else if (file) {
+    text.textContent = `📎 ${safeName(file.name)} (${formatSize(file.size)})`;
+    const save = el('button', { textContent: 'Save' });
+    save.addEventListener('click', async () => {
+      save.disabled = true; save.textContent = '…';
+      try {
+        const res = await api('GET', `/api/blobs/${file.blob}`);
+        if (!res.ok) throw new Error(res.status === 404 ? 'The file expired and was removed from the server' : await errorText(res));
+        const bytes = await openBlob(groupKeyBytes!, file.blob, new Uint8Array(await res.arrayBuffer()));
+        // always saved as a download under a safe name; never opened by this page
+        const a = el('a', { href: URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' })), download: safeName(file.name) });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      } catch (e) { showError(e instanceof Error ? e.message : String(e)); }
+      save.disabled = false; save.textContent = 'Save';
+    });
+    extra.push(save);
   } else {
     copy.addEventListener('click', async () => {
       await navigator.clipboard.writeText(text.textContent ?? '');
@@ -166,7 +185,8 @@ async function addClip(clip: ClipDto, prepend: boolean): Promise<void> {
   del.addEventListener('click', async () => {
     if ((await api('DELETE', `/api/clips/${clip.id}`)).ok) {
       li.remove();
-      if (image) void api('DELETE', `/api/blobs/${image.blob}`);
+      const blobId = image?.blob ?? file?.blob;
+      if (blobId) void api('DELETE', `/api/blobs/${blobId}`);
     }
   });
 
@@ -185,6 +205,36 @@ async function loadHistory(): Promise<void> {
 }
 
 // ---- sending images ----
+function formatSize(n: number): string {
+  return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Images get compressed and a preview; any other file goes as it is (up to 25 MB). */
+async function sendAny(file: File | Blob): Promise<void> {
+  if (file.type.startsWith('image/') && /^image\/(png|jpeg|webp|gif)$/.test(file.type)) return sendImage(file);
+  return sendFile(file);
+}
+
+async function sendFile(file: File | Blob): Promise<void> {
+  if (!groupKeyBytes || !groupKey || !me) return showError('Sign in first');
+  if (file.size > MAX_FILE_BYTES) return showError('This file is larger than 25 MB');
+  const bar = $<HTMLProgressElement>('up');
+  try {
+    bar.hidden = false; bar.removeAttribute('value');
+    const meta: FileMeta = { blob: crypto.randomUUID(), name: file instanceof File ? file.name : 'file', mime: file.type || 'application/octet-stream', size: file.size };
+    const blob = await sealBlob(groupKeyBytes, meta.blob, new Uint8Array(await file.arrayBuffer()));
+    await upload(`/api/blobs/${meta.blob}`, blob, (f) => { bar.value = f; });
+    const payload = await encrypt(groupKey, encodeFileMeta(meta));
+    const res = await api('POST', '/api/clips', { id: crypto.randomUUID(), payload, createdAt: new Date().toISOString(), groupId: me.group.id });
+    if (!res.ok) throw new Error(await errorText(res));
+    await loadHistory();
+  } catch (e) {
+    showError(e instanceof Error ? e.message : String(e));
+  } finally {
+    bar.hidden = true;
+  }
+}
+
 async function sendImage(file: Blob): Promise<void> {
   if (!groupKeyBytes || !groupKey || !me) return showError('Sign in first');
   const bar = $<HTMLProgressElement>('up');
@@ -231,18 +281,18 @@ function setupDrop(): void {
     if (!list) return null;
     for (const it of Array.from(list as ArrayLike<File | DataTransferItem>)) {
       const f = it instanceof File ? it : (it as DataTransferItem).kind === 'file' ? (it as DataTransferItem).getAsFile() : null;
-      if (f && f.type.startsWith('image/')) return f;
+      if (f) return f;
     }
     return null;
   };
-  pick.addEventListener('change', () => { const f = first(pick.files); pick.value = ''; if (f) void sendImage(f); });
+  pick.addEventListener('change', () => { const f = first(pick.files); pick.value = ''; if (f) void sendAny(f); });
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = first(e.dataTransfer?.files); if (f) void sendImage(f); });
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = first(e.dataTransfer?.files); if (f) void sendAny(f); });
   document.addEventListener('paste', (e) => {
     if ((e.target as HTMLElement | null)?.closest('input, textarea')) return;
     const f = first(e.clipboardData?.items);
-    if (f) { e.preventDefault(); void sendImage(f); }
+    if (f) { e.preventDefault(); void sendAny(f); }
   });
 }
 
