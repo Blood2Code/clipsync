@@ -94,6 +94,60 @@ object Api {
         }
     }
 
+    /** Uploads raw ciphertext (no base64, no JSON). Streams from [file] so a 10 MB image never sits twice in memory. */
+    fun putBlob(server: String, token: String, id: String, file: java.io.File): ClipResult {
+        val c = URL("$server/api/blobs/$id").openConnection() as HttpURLConnection
+        return try {
+            c.requestMethod = "PUT"
+            c.connectTimeout = 10_000
+            c.readTimeout = 120_000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            c.setRequestProperty("Content-Type", "application/octet-stream")
+            c.doOutput = true
+            c.setFixedLengthStreamingMode(file.length())
+            try {
+                file.inputStream().use { input -> c.outputStream.use { input.copyTo(it, 64 * 1024) } }
+            } catch (e: IOException) {
+                if (runCatching { c.responseCode }.getOrNull() == null) throw e
+            }
+            val status = c.responseCode
+            val text = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+            val msg = runCatching { JSONObject(text).optString("message") }.getOrNull()?.takeIf { it.isNotEmpty() }
+            when {
+                status == 201 -> ClipResult.Sent
+                status == 200 -> ClipResult.Duplicate
+                status == 401 -> ClipResult.Unauthorized
+                status in 400..499 && status != 408 && status != 429 -> ClipResult.Rejected(msg ?: "Server refused the image (HTTP $status)")
+                else -> ClipResult.Retry(msg ?: "Server error (HTTP $status)")
+            }
+        } catch (e: IOException) {
+            ClipResult.Retry(e.message ?: "network error")
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** Downloads ciphertext into [into]. @throws ApiException ("unauthorized" on 401, a readable message otherwise) */
+    fun getBlob(server: String, token: String, id: String, into: java.io.File) {
+        val c = URL("$server/api/blobs/$id").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10_000
+            c.readTimeout = 120_000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            when (val status = c.responseCode) {
+                200 -> c.inputStream.use { input -> into.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                401 -> throw ApiException("unauthorized")
+                404 -> throw ApiException("The image expired and was removed from the server")
+                else -> throw ApiException("Server answered HTTP $status")
+            }
+        } catch (e: IOException) {
+            into.delete()
+            throw ApiException("Cannot download the image: ${e.message ?: "network error"}")
+        } finally {
+            c.disconnect()
+        }
+    }
+
     class Prelogin(val salt: String, val kdf: Account.Kdf)
 
     /** Where the client finds the password-hashing salt and settings before it can log in. */

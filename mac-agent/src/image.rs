@@ -62,9 +62,35 @@ pub fn prepare(img: &RgbaImage) -> Result<Prepared, String> {
     })
 }
 
-/// Any supported image format (what other devices send) to RGBA for the pasteboard.
-pub fn decode(bytes: &[u8]) -> Result<RgbaImage, String> {
-    image::load_from_memory(bytes).map(|i| i.to_rgba8()).map_err(|e| format!("could not read the image: {e}"))
+/// Hard limits for what we are willing to decode, whatever another device (or a tampered server) announces.
+const MAX_SIDE: u32 = 16_384;
+const MAX_PIXELS: u64 = 100_000_000;
+const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
+
+/// Decodes what an image clip announced. The format comes from the validated `mime` (not from sniffing the bytes), the
+/// decoder runs with explicit limits, and the result must have exactly the announced dimensions.
+pub fn decode(bytes: &[u8], mime: &str, w: u32, h: u32) -> Result<RgbaImage, String> {
+    let format = match mime {
+        "image/webp" => image::ImageFormat::WebP,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/png" => image::ImageFormat::Png,
+        "image/gif" => image::ImageFormat::Gif,
+        _ => return Err("unsupported image type".into()),
+    };
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || (w as u64) * (h as u64) > MAX_PIXELS {
+        return Err("the image is too large to open".into());
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("could not read the image: {e}"))?.to_rgba8();
+    if img.dimensions() != (w, h) {
+        return Err("the image does not match its description".into());
+    }
+    Ok(img)
 }
 
 #[cfg(test)]
@@ -81,7 +107,10 @@ mod tests {
         let p = prepare(&img).unwrap();
         assert_eq!(p.meta.mime, "image/webp");
         assert!(p.bytes.len() < img.as_raw().len() / 10, "{} bytes", p.bytes.len());
-        assert_eq!(decode(&p.bytes).unwrap().as_raw(), img.as_raw());
+        assert_eq!(decode(&p.bytes, "image/webp", 640, 400).unwrap().as_raw(), img.as_raw());
+        assert!(decode(&p.bytes, "image/webp", 641, 400).is_err(), "announced size must match");
+        assert!(decode(&p.bytes, "image/png", 640, 400).is_err(), "format comes from the announcement, not from sniffing");
+        assert!(decode(&p.bytes, "image/webp", 100_000, 100_000).is_err(), "absurd dimensions are refused before decoding");
         assert_eq!((p.meta.w, p.meta.h), (640, 400));
     }
 
@@ -89,7 +118,7 @@ mod tests {
     fn preview_is_small_and_a_jpeg() {
         let p = prepare(&screenshot_like()).unwrap();
         let thumb = STANDARD.decode(p.meta.thumb.unwrap()).unwrap();
-        let t = decode(&thumb).unwrap();
+        let t = decode(&thumb, "image/jpeg", p.meta.w.min(240).max(1), (p.meta.h as f32 * (240.0 / p.meta.w.max(p.meta.h) as f32).min(1.0)).round() as u32).unwrap();
         assert!(t.width().max(t.height()) <= THUMB_SIDE);
         assert!(thumb.len() < 20_000);
     }
