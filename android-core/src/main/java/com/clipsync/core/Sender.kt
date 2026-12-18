@@ -1,0 +1,133 @@
+package com.clipsync.core
+
+import android.content.Context
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import org.json.JSONObject
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+sealed interface SendOutcome {
+    data object Queued : SendOutcome
+    data class Rejected(val reason: String) : SendOutcome
+}
+
+object Sender {
+    /**
+     * Encrypts [text], stores the ciphertext in the offline queue and schedules delivery.
+     * Delivery happens as soon as there is a network, so offline copies are not lost.
+     */
+    fun send(context: Context, text: String): SendOutcome {
+        val ctx = context.applicationContext
+        val store = Store(ctx)
+        if (store.paused) return SendOutcome.Rejected(ctx.getString(R.string.err_paused))
+        val key = store.key()
+        if (!store.isPaired() || key == null) return SendOutcome.Rejected(ctx.getString(R.string.err_not_paired))
+        if (text.isEmpty()) return SendOutcome.Rejected(ctx.getString(R.string.err_empty))
+        val bytes = text.toByteArray(Charsets.UTF_8).size
+        if (bytes > store.maxKb * 1024) {
+            return SendOutcome.Rejected(ctx.getString(R.string.err_too_big, bytes / 1024, store.maxKb))
+        }
+
+        val id = UUID.randomUUID().toString()
+        val entry = JSONObject()
+            .put("id", id)
+            .put("payload", Crypto.encrypt(key, text))
+            .put("createdAt", Instant.now().toString())
+        store.queueFile(id).writeText(entry.toString())
+
+        val request = OneTimeWorkRequestBuilder<SendWorker>()
+            .setInputData(workDataOf("id" to id))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork("clip-$id", ExistingWorkPolicy.KEEP, request)
+        // WorkManager may wait several seconds under battery saving, so also try right away. If this succeeds the
+        // queue file is gone and the worker finds nothing to do; if not, the worker retries. The server dedupes by id.
+        immediate.execute { SendWorker.deliver(ctx, id) }
+        return SendOutcome.Queued
+    }
+
+    private val immediate = java.util.concurrent.Executors.newSingleThreadExecutor()
+}
+
+class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    companion object {
+        private const val MAX_ATTEMPTS = 20
+
+        /** One delivery attempt right now. @return true if the clip left the queue (sent or refused for good). */
+        fun deliver(ctx: Context, id: String): Boolean {
+            val store = Store(ctx)
+            val file = store.queueFile(id)
+            val token = store.token()
+            if (!file.exists() || token == null || store.serverUrl.isEmpty()) return false
+            val entry = try { JSONObject(file.readText()) } catch (e: Exception) { return false }
+            return when (Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"))) {
+                Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
+                    file.delete()
+                    store.authFailed = false
+                    store.lastResult = ctx.getString(R.string.result_sent)
+                    true
+                }
+                else -> false // let the worker handle auth errors, rejections and retries (it owns the messages)
+            }
+        }
+    }
+
+    override suspend fun doWork(): Result {
+        val store = Store(applicationContext)
+        val id = inputData.getString("id") ?: return Result.failure()
+        val file = store.queueFile(id)
+        if (!file.exists()) return Result.success()
+
+        val token = store.token()
+        if (token == null || store.serverUrl.isEmpty()) {
+            file.delete()
+            return Result.failure()
+        }
+        val entry = JSONObject(file.readText())
+        // The server only keeps clips for a day; do not deliver stale ones after a very long offline period.
+        if (Instant.parse(entry.getString("createdAt")).isBefore(Instant.now().minusSeconds(24 * 3600))) {
+            file.delete()
+            store.lastResult = applicationContext.getString(R.string.result_expired)
+            return Result.failure()
+        }
+
+        return when (val r = Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"))) {
+            Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
+                file.delete()
+                store.authFailed = false
+                store.lastResult = applicationContext.getString(R.string.result_sent)
+                Result.success()
+            }
+            Api.ClipResult.Unauthorized -> {
+                file.delete()
+                store.authFailed = true
+                store.lastResult = applicationContext.getString(R.string.result_unauthorized)
+                Result.failure()
+            }
+            is Api.ClipResult.Rejected -> {
+                file.delete()
+                store.lastResult = applicationContext.getString(R.string.result_rejected, r.message)
+                Result.failure()
+            }
+            is Api.ClipResult.Retry -> {
+                if (runAttemptCount >= MAX_ATTEMPTS) {
+                    file.delete()
+                    store.lastResult = applicationContext.getString(R.string.result_gave_up, r.message)
+                    return Result.failure()
+                }
+                store.lastResult = applicationContext.getString(R.string.result_retry, r.message)
+                Result.retry()
+            }
+        }
+    }
+}
