@@ -77,6 +77,8 @@ async fn receives_clips_and_catches_up_after_reconnect() {
     let (stop_tx, stop_rx) = watch::channel(false);
     let h = tokio::spawn(sync::run(params.clone(), sink.clone(), tx, shared.clone(), stop_rx));
     wait_for(&mut rx, |e| matches!(e, Event::Status(Status::Connected))).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Group(_))).await; // startup done: what follows is live
+    tokio::time::sleep(Duration::from_millis(500)).await; // the initial history fetch also runs now
     post_clip(&server, &phone_token, &key, "Salom 🚀 live").await;
     wait_for(&mut rx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
     assert_eq!(sink.0.lock().unwrap().as_slice(), ["Salom 🚀 live"]);
@@ -255,6 +257,8 @@ async fn an_image_copied_on_one_mac_arrives_pixel_for_pixel_on_another() {
     let rparams = Params { server_url: server.clone(), token: b.token.clone(), key: b.group_key, account_key: b.account_key, max_clip_bytes: 1_000_000 };
     let rh = tokio::spawn(sync::run(rparams, sink.clone(), rtx, sync::new_shared(), rstop_rx));
     wait_for(&mut rrx, |e| matches!(e, Event::Status(Status::Connected))).await;
+    wait_for(&mut rrx, |e| matches!(e, Event::Group(_))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // sender: the first device, watching a fake pasteboard
     let (tx, mut srx) = mpsc::unbounded_channel();

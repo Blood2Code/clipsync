@@ -177,9 +177,9 @@ impl Ctx {
                 let limit = meta.size as usize + 20 + (meta.size as usize / crate::blob::CHUNK + 1) * 16;
                 let blob = api::get_blob(&p.server_url, &p.token, &meta.blob, limit).await.map_err(|e| e.to_string())?;
                 let key = p.key;
-                let (mime, w, h) = (meta.mime.clone(), meta.w, meta.h);
+                let (mime, w, h, blob_id) = (meta.mime.clone(), meta.w, meta.h, meta.blob.clone());
                 let img = tokio::task::spawn_blocking(move || {
-                    let bytes = crate::blob::open(&key, &blob).map_err(str::to_string)?;
+                    let bytes = crate::blob::open(&key, &blob_id, &blob).map_err(str::to_string)?;
                     crate::image::decode(&bytes, &mime, w, h)
                 })
                 .await

@@ -17,6 +17,7 @@ class BlobTest {
     private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
     private fun pattern(n: Int) = ByteArray(n) { ((it * 7 + 3) % 256).toByte() }
     private val key = hex(v.getString("groupKeyHex"))
+    private val id = v.getString("blobId")
 
     @Test
     fun reproducesEverySharedVector() {
@@ -24,23 +25,24 @@ class BlobTest {
         for (i in 0 until arr.length()) {
             val c = arr.getJSONObject(i)
             val plain = pattern(c.getInt("plaintextLength"))
-            val blob = Blob.seal(key, plain, hex(v.getString("saltHex")))
+            val blob = Blob.seal(key, id, plain, hex(v.getString("saltHex")))
             assertEquals(c.getString("name"), c.getInt("blobLength"), blob.size)
             assertEquals(c.getString("name"), c.getString("blobSha256"), sha(blob))
-            assertArrayEquals(c.getString("name"), plain, Blob.open(key, blob))
+            assertArrayEquals(c.getString("name"), plain, Blob.open(key, id, blob))
         }
     }
 
     @Test
     fun rejectsTruncationTamperingAndTheWrongKey() {
-        val blob = Blob.seal(key, pattern(150_000))
+        val blob = Blob.seal(key, id, pattern(150_000))
         val full = Blob.CHUNK + 16
-        assertThrows(Blob.BlobException::class.java) { Blob.open(key, blob.copyOf(blob.size - full)) }
-        assertThrows(Blob.BlobException::class.java) { Blob.open(key, blob.copyOf(20 + full)) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(key, id, blob.copyOf(blob.size - full)) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(key, id, blob.copyOf(20 + full)) }
         val flipped = blob.copyOf().also { it[100] = (it[100].toInt() xor 1).toByte() }
-        assertThrows(Blob.BlobException::class.java) { Blob.open(key, flipped) }
-        assertThrows(Blob.BlobException::class.java) { Blob.open(ByteArray(32), blob) }
-        assertThrows(Blob.BlobException::class.java) { Blob.open(key, ByteArray(40)) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(key, id, flipped) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(ByteArray(32), id, blob) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(key, id, ByteArray(40)) }
+        assertThrows(Blob.BlobException::class.java) { Blob.open(key, "00000000-0000-0000-0000-000000000000", blob) } // announced under another id
     }
 
     @Test

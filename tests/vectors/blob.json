@@ -2,6 +2,7 @@
   "note": "plaintext[i] = (i*7+3) mod 256",
   "groupKeyHex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
   "saltHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "blobId": "123e4567-e89b-12d3-a456-426614174000",
   "chunkSize": 65536,
   "vectors": [
     {
@@ -9,37 +10,37 @@
       "plaintextLength": 0,
       "plaintextSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "blobLength": 36,
-      "blobSha256": "5bcc28e08df8f3538376313f388df43b940285a12453ea35c66954fe55a084b0",
-      "blobHex": "43534231a0a1a2a3a4a5a6a7a8a9aaabacadaeaf3d152b5bdec9528d7519cc69ce6c5409"
+      "blobSha256": "cc6b95b37ce12a85e6001f7260e73231492c91eb4b7a58632ab32e02376ffb56",
+      "blobHex": "43534231a0a1a2a3a4a5a6a7a8a9aaabacadaeafde9812f09f1070f63faba0992a888f92"
     },
     {
       "name": "small",
       "plaintextLength": 100,
       "plaintextSha256": "5a2cda2351d1cdd9dd7957e57c0b3c8522451f25b6494569b7e94388c46f0980",
       "blobLength": 136,
-      "blobSha256": "559ef584f14fa166a1b6aa949319e6718abdf0af40ea1ae91844fa0d28ce9252",
-      "blobHex": "43534231a0a1a2a3a4a5a6a7a8a9aaabacadaeaf583be545bcd062e3228700df340ff46a7190537b1481ad7988ed3ff238fd0fb28b9b02ef96348fa9f5e9cf9d55a232cdc73f6160b8e18748a8b030904d5d697a2acacd9f6087fd501b397ba3794c2462b789d54d40a70efcbd35b7ea4f7cff818ddbab49c30b65d701d9ea5558b6d9df63a2237f"
+      "blobSha256": "48ed2857a9b359acc644eee26c038ce0415731ab170c5b42e32d8ecc431c374c",
+      "blobHex": "43534231a0a1a2a3a4a5a6a7a8a9aaabacadaeaf583be545bcd062e3228700df340ff46a7190537b1481ad7988ed3ff238fd0fb28b9b02ef96348fa9f5e9cf9d55a232cdc73f6160b8e18748a8b030904d5d697a2acacd9f6087fd501b397ba3794c2462b789d54d40a70efcbd35b7ea4f7cff818ddbab4931b14796cce135c3ba82d9d4ee7394b4"
     },
     {
       "name": "exactly-one-chunk",
       "plaintextLength": 65536,
       "plaintextSha256": "510b126e1d4ced49107fe4ab03ee54cb1c8e4caf6064e1dd29c48d4a3e74c38b",
       "blobLength": 65572,
-      "blobSha256": "bda993024439ed217a4e571f6e969e71ee27f40ec73b627990ddd3fd031d698e"
+      "blobSha256": "acc9f877611417651ef2922b78889c8d37694f48422bda471c3c8010591530c3"
     },
     {
       "name": "one-chunk-plus-one",
       "plaintextLength": 65537,
       "plaintextSha256": "ad8b370d36508e55e3c9cd44667a6e36e35955d0ff9f8fe59805bb18c2db5dd8",
       "blobLength": 65589,
-      "blobSha256": "0a8aed15b3471cefc4d4aabaa8c3a16bd9136785e4102809250b484d3cd43ccf"
+      "blobSha256": "73c20259270c0fc190008cac5c3ed39fbc1830a7b70f294974fcf25c4c0ac783"
     },
     {
       "name": "three-chunks",
       "plaintextLength": 150000,
       "plaintextSha256": "1a30606485db064b096234e62251582c1df2a03388118482cfc7334d4f61efb2",
       "blobLength": 150068,
-      "blobSha256": "625f07b49ca4cabfc140b9337c603c98fe653f735e9b1237ed067797375c6cdb"
+      "blobSha256": "35ad6af3b7201510a29b1f69ce43e067e2393bd825df1ed2eb140a2b729e9311"
     }
   ]
 }
