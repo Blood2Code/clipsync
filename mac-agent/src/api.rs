@@ -77,15 +77,53 @@ fn net(e: reqwest::Error) -> ApiError {
     ApiError::Network(e.without_url().to_string())
 }
 
-pub async fn login(server: &str, username: &str, password: &str, device_name: &str) -> Result<String, ApiError> {
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupKeyDto {
+    pub id: String,
+    pub name: String,
+    pub wrapped_key: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    pub username: String,
+    pub device_id: String,
+    pub wrapped_account_key: String,
+    pub group: GroupKeyDto,
+}
+
+/// Where the client finds the password-hashing salt and settings before it can log in.
+pub async fn prelogin(server: &str, username: &str) -> Result<(String, crate::account::Kdf), ApiError> {
+    let res = client()
+        .get(format!("{server}/api/auth/prelogin"))
+        .query(&[("username", username)])
+        .send()
+        .await
+        .map_err(net)?;
+    let v: serde_json::Value = check(res).await?.json().await.map_err(net)?;
+    let num = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+    let kdf = crate::account::Kdf { memory_kib: num("memoryKiB"), iterations: num("iterations"), parallelism: num("parallelism") };
+    let salt = v["salt"].as_str().ok_or_else(|| ApiError::Server("the server sent no salt".into()))?.to_string();
+    Ok((salt, kdf))
+}
+
+/// @return the device token. `auth_key` is derived from the password on this Mac; the password itself is never sent.
+pub async fn login(server: &str, username: &str, auth_key: &str, device_name: &str) -> Result<String, ApiError> {
     let res = client()
         .post(format!("{server}/api/auth/login"))
-        .json(&json!({"username": username, "password": password, "deviceName": device_name, "kind": "mac"}))
+        .json(&json!({"username": username, "authKey": auth_key, "deviceName": device_name, "kind": "mac"}))
         .send()
         .await
         .map_err(net)?;
     let body: TokenResponse = check(res).await?.json().await.map_err(net)?;
     Ok(body.token)
+}
+
+pub async fn me(server: &str, token: &str) -> Result<Me, ApiError> {
+    let res = client().get(format!("{server}/api/me")).bearer_auth(token).send().await.map_err(net)?;
+    check(res).await?.json().await.map_err(net)
 }
 
 pub async fn pair_start(server: &str, token: &str) -> Result<String, ApiError> {
@@ -141,4 +179,9 @@ pub async fn post_clip(server: &str, token: &str, id: &str, payload: &str, creat
         400..=499 if status != 408 && status != 429 => PostOutcome::Rejected(msg.unwrap_or_else(|| format!("server refused the clip (HTTP {status})"))),
         _ => PostOutcome::Retry(msg.unwrap_or_else(|| format!("server error (HTTP {status})"))),
     }
+}
+
+/// Current group key for the device these params belong to.
+pub async fn fetch_group_key_for(p: &crate::sync::Params) -> Result<(crate::crypto::Key, String), ApiError> {
+    crate::auth::fetch_group_key(&p.server_url, &p.token, &p.account_key).await
 }

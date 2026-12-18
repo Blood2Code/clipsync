@@ -2,7 +2,8 @@
 
 use clipsync_agent::api;
 use clipsync_agent::config::{self, Config};
-use clipsync_agent::crypto::{self, Key};
+use clipsync_agent::auth;
+use clipsync_agent::crypto::Key;
 use clipsync_agent::pairing;
 use clipsync_agent::pasteboard::Pasteboard;
 use clipsync_agent::watch::{self as mac_watch, SystemBoard};
@@ -37,13 +38,23 @@ fn load_key() -> Option<Key> {
     entry("encryption-key")?.get_secret().ok()?.try_into().ok()
 }
 
-fn store_credentials(token: &str, key: &Key) -> Result<(), String> {
+/// The account key wraps every group key and is what a pairing QR carries.
+fn load_account_key() -> Option<Key> {
+    entry("account-key")?.get_secret().ok()?.try_into().ok()
+}
+
+fn store_secret(name: &str, secret: &[u8]) -> Result<(), String> {
+    entry(name).ok_or("keychain unavailable")?.set_secret(secret).map_err(|e| e.to_string())
+}
+
+fn store_credentials(token: &str, account_key: &Key, group_key: &Key) -> Result<(), String> {
     entry("device-token").ok_or("keychain unavailable")?.set_password(token).map_err(|e| e.to_string())?;
-    entry("encryption-key").ok_or("keychain unavailable")?.set_secret(key).map_err(|e| e.to_string())
+    store_secret("account-key", account_key)?;
+    store_secret("encryption-key", group_key) // the key of the group this Mac is in
 }
 
 fn clear_credentials() {
-    for n in ["device-token", "encryption-key"] {
+    for n in ["device-token", "account-key", "encryption-key"] {
         if let Some(e) = entry(n) {
             let _ = e.delete_credential();
         }
@@ -131,11 +142,10 @@ fn make_icon() -> Icon {
 enum UserEvent {
     Menu(MenuEvent),
     Sync(Event),
-    LoggedIn { token: String, key: Key, server_url: String, username: String },
+    LoggedIn { token: String, account_key: Key, group_key: Key, group_name: String, server_url: String, username: String },
     Info(String),
     ServerUrl(String),
     MaxClip(usize),
-    KeyImported(Key),
 }
 
 struct App {
@@ -143,7 +153,9 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     cfg: Config,
     token: Option<String>,
+    account_key: Option<Key>,
     key: Option<Key>,
+    group_name: String,
     status: Status,
     history: VecDeque<ClipItem>,
     shared: SharedState,
@@ -155,7 +167,7 @@ struct App {
 
 impl App {
     fn signed_in(&self) -> bool {
-        self.token.is_some() && self.key.is_some()
+        self.token.is_some() && self.key.is_some() && self.account_key.is_some()
     }
 
     fn start_sync(&mut self) {
@@ -167,6 +179,7 @@ impl App {
             server_url: self.cfg.server_url.clone(),
             token: self.token.clone().unwrap(),
             key: self.key.unwrap(),
+            account_key: self.account_key.unwrap(),
             max_clip_bytes: self.cfg.max_clip_bytes,
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -233,7 +246,8 @@ impl App {
         }
         match &self.status {
             Status::Connecting => "◌ Connecting…".into(),
-            Status::Connected => format!("● Connected as {}", self.cfg.username),
+            Status::Connected if self.group_name.is_empty() => format!("● Connected as {}", self.cfg.username),
+            Status::Connected => format!("● Connected as {} · group {}", self.cfg.username, self.group_name),
             Status::Reconnecting(why) => format!("◌ Reconnecting… ({})", why.chars().take(40).collect::<String>()),
             Status::AuthFailed => "⚠ Signed out by server, sign in again".into(),
         }
@@ -270,11 +284,10 @@ impl App {
         let settings = Submenu::new("Settings", true);
         let _ = settings.append(&item("server", &format!("Server: {}", if self.cfg.server_url.is_empty() { "not set" } else { &self.cfg.server_url }), true));
         let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
-        let _ = settings.append(&item("setkey", "Set encryption key… (from the web page)", true));
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
         if self.signed_in() {
             let _ = settings.append(&PredefinedMenuItem::separator());
-            let _ = settings.append(&item("signout", "Sign out (removes key from Keychain)", true));
+            let _ = settings.append(&item("signout", "Sign out (removes keys from Keychain)", true));
         }
         let _ = menu.append(&settings);
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -306,22 +319,24 @@ impl App {
             let Some(username) = prompt("Username", &user, false) else { return };
             let Some(password) = prompt("Password", "", true) else { return };
             let device = format!("Mac ({})", std::env::var("USER").unwrap_or_default());
-            match handle.block_on(api::login(&url, username.trim(), &password, &device)) {
-                Ok(token) => {
-                    // keep an existing key (the phone may already be paired with it)
-                    let key = load_key().unwrap_or_else(crypto::generate_key);
-                    match store_credentials(&token, &key) {
-                        Ok(()) => { let _ = proxy.send_event(UserEvent::LoggedIn { token, key, server_url: url, username: username.trim().to_string() }); }
-                        Err(e) => info(&format!("Could not save to Keychain: {e}")),
+            // the password is turned into keys right here (about a second); only a derived value reaches the server
+            match handle.block_on(auth::sign_in(&url, username.trim(), &password, &device)) {
+                Ok(s) => match store_credentials(&s.token, &s.account_key, &s.group_key) {
+                    Ok(()) => {
+                        let _ = proxy.send_event(UserEvent::LoggedIn {
+                            token: s.token, account_key: s.account_key, group_key: s.group_key, group_name: s.group_name,
+                            server_url: url, username: username.trim().to_string(),
+                        });
                     }
-                }
+                    Err(e) => info(&format!("Could not save to Keychain: {e}")),
+                },
                 Err(e) => info(&format!("Sign-in failed: {e}")),
             }
         });
     }
 
     fn show_qr(&mut self) {
-        let (Some(token), Some(key)) = (self.token.clone(), self.key) else { return };
+        let (Some(token), Some(key)) = (self.token.clone(), self.account_key) else { return };
         let server = self.cfg.server_url.clone();
         let proxy = self.proxy.clone();
         let handle = self.rt.handle().clone();
@@ -341,7 +356,7 @@ impl App {
             match result {
                 Ok(path) => {
                     open(&path.to_string_lossy());
-                    // the QR holds the encryption key: it must not linger on disk. The code itself expires in 5 minutes.
+                    // the QR holds the account key: it must not linger on disk. The code itself expires in 5 minutes.
                     std::thread::sleep(std::time::Duration::from_secs(300));
                     let _ = std::fs::remove_dir_all(&dir);
                 }
@@ -370,9 +385,7 @@ impl App {
                 self.save_cfg();
                 self.start_watch();
             }
-            "web" => {
-                if let Some(k) = &self.key { open(&pairing::web_url(&self.cfg.server_url, k)); }
-            }
+            "web" => open(&self.cfg.server_url),
             "qr" => self.show_qr(),
             "server" => {
                 let proxy = self.proxy.clone();
@@ -396,19 +409,6 @@ impl App {
                     }
                 });
             }
-            "setkey" => {
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let Some(v) = prompt("Paste the encryption key (base64url, 43 characters). It replaces this Mac's key, so old clips in the history can no longer be read.", "", true) else { return };
-                    match crypto::key_from_b64url(&v) {
-                        Ok(k) => match entry("encryption-key").ok_or("keychain unavailable".to_string()).and_then(|e| e.set_secret(&k).map_err(|e| e.to_string())) {
-                            Ok(()) => { let _ = proxy.send_event(UserEvent::KeyImported(k)); }
-                            Err(e) => { let _ = proxy.send_event(UserEvent::Info(format!("Could not save to Keychain: {e}"))); }
-                        },
-                        Err(e) => { let _ = proxy.send_event(UserEvent::Info(e.to_string())); }
-                    }
-                });
-            }
             "autostart" => {
                 let want = !self.cfg.autostart;
                 match set_autostart(want) {
@@ -421,6 +421,7 @@ impl App {
                 clear_credentials();
                 self.token = None;
                 self.key = None;
+                self.account_key = None;
                 self.history.clear();
                 self.shared = sync::new_shared();
             }
@@ -450,9 +451,22 @@ impl App {
             }
             UserEvent::Sync(Event::Deleted(id)) => self.history.retain(|c| c.id != id),
             UserEvent::Sync(Event::Notice(m)) | UserEvent::Info(m) => notify(&m),
-            UserEvent::LoggedIn { token, key, server_url, username } => {
-                self.token = Some(token);
+            UserEvent::Sync(Event::Group(name)) => self.group_name = name,
+            UserEvent::Sync(Event::KeyChanged { key, group_name }) => {
+                // this Mac was moved to another group: its clips are encrypted with that group's key
+                if let Err(e) = store_secret("encryption-key", &key) { notify(&format!("Could not save to Keychain: {e}")); }
                 self.key = Some(key);
+                self.group_name = group_name.clone();
+                self.history.clear();
+                self.shared = sync::new_shared();
+                notify(&format!("This Mac is now in the group \"{group_name}\"."));
+                self.start_sync();
+            }
+            UserEvent::LoggedIn { token, account_key, group_key, group_name, server_url, username } => {
+                self.token = Some(token);
+                self.account_key = Some(account_key);
+                self.key = Some(group_key);
+                self.group_name = group_name;
                 self.cfg.server_url = server_url;
                 self.cfg.username = username;
                 if !self.cfg.autostart_initialized {
@@ -469,18 +483,12 @@ impl App {
                     clear_credentials();
                     self.token = None;
                     self.key = None;
+                    self.account_key = None;
                     self.history.clear();
                     self.cfg.server_url = u;
                     self.save_cfg();
                     self.login_flow();
                 }
-            }
-            UserEvent::KeyImported(k) => {
-                self.key = Some(k);
-                self.history.clear();
-                self.shared = sync::new_shared();
-                notify("Encryption key saved.");
-                self.start_sync();
             }
             UserEvent::MaxClip(n) => { self.cfg.max_clip_bytes = n; self.save_cfg(); self.start_sync(); }
         }
@@ -507,7 +515,9 @@ fn main() {
         proxy,
         cfg: Config::load(),
         token: load_token(),
+        account_key: load_account_key(),
         key: load_key(),
+        group_name: String::new(),
         status: Status::Connecting,
         history: VecDeque::new(),
         shared: sync::new_shared(),

@@ -2,6 +2,7 @@
 //!   CLIPSYNC_E2E_SERVER=http://localhost:18080 cargo test --test e2e -- --nocapture
 //! The server must have registration enabled.
 
+use clipsync_agent::auth;
 use clipsync_agent::crypto;
 use clipsync_agent::sync::{self, ClipSink, Event, Params, Status};
 use serde_json::json;
@@ -33,6 +34,17 @@ async fn post_clip(server: &str, token: &str, key: &crypto::Key, text: &str) {
     assert_eq!(res.status().as_u16(), 201);
 }
 
+/// A fresh account with a "mac" and a "phone" device that signed in with the password only (like the real apps).
+async fn account(server: &str, prefix: &str) -> (auth::SignedIn, auth::SignedIn) {
+    let user = format!("{prefix}{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let pass = "e2e-password-12345";
+    auth::register(server, &user, pass, "registered").await.unwrap();
+    let mac = auth::sign_in(server, &user, pass, "test mac").await.unwrap();
+    let phone = auth::sign_in(server, &user, pass, "test phone").await.unwrap();
+    assert_eq!(mac.group_key, phone.group_key, "devices of one group must derive the same key from the password alone");
+    (mac, phone)
+}
+
 async fn wait_for<F: Fn(&Event) -> bool>(rx: &mut mpsc::UnboundedReceiver<Event>, f: F) -> Event {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -52,19 +64,13 @@ async fn receives_clips_and_catches_up_after_reconnect() {
         eprintln!("CLIPSYNC_E2E_SERVER not set, skipping");
         return;
     };
-    let user = format!("e2e{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    let pass = "e2e-password-12345";
     let c = reqwest::Client::new();
-    let r = c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
-    assert_eq!(r.status().as_u16(), 201);
-
-    let mac_token = clipsync_agent::api::login(&server, &user, pass, "test mac").await.unwrap();
-    let phone_token = clipsync_agent::api::login(&server, &user, pass, "test phone").await.unwrap();
-    let key = crypto::generate_key();
+    let (mac, phone) = account(&server, "e2e").await;
+    let (mac_token, phone_token, key) = (mac.token.clone(), phone.token.clone(), mac.group_key);
 
     let sink = Arc::new(Recorder::default());
     let shared = sync::new_shared();
-    let params = Params { server_url: server.clone(), token: mac_token.clone(), key, max_clip_bytes: 1000 };
+    let params = Params { server_url: server.clone(), token: mac_token.clone(), key, account_key: mac.account_key, max_clip_bytes: 1000 };
 
     // 1) live delivery
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -107,17 +113,12 @@ async fn clip_lands_on_the_real_pasteboard() {
         eprintln!("CLIPSYNC_E2E_PASTEBOARD not set, skipping (it overwrites your clipboard)");
         return;
     }
-    let user = format!("pb{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    let pass = "e2e-password-12345";
-    let c = reqwest::Client::new();
-    c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
-    let mac = clipsync_agent::api::login(&server, &user, pass, "mac").await.unwrap();
-    let phone = clipsync_agent::api::login(&server, &user, pass, "phone").await.unwrap();
-    let key = crypto::generate_key();
+    let (mac_s, phone_s) = account(&server, "pb").await;
+    let (mac, phone, key) = (mac_s.token.clone(), phone_s.token.clone(), mac_s.group_key);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_stop, stop_rx) = watch::channel(false);
-    let params = Params { server_url: server.clone(), token: mac, key, max_clip_bytes: 1_000_000 };
+    let params = Params { server_url: server.clone(), token: mac, key, account_key: mac_s.account_key, max_clip_bytes: 1_000_000 };
     tokio::spawn(sync::run(params, Arc::new(clipsync_agent::pasteboard::Pasteboard), tx, sync::new_shared(), stop_rx));
     wait_for(&mut rx, |e| matches!(e, Event::Status(Status::Connected))).await;
 
@@ -140,13 +141,9 @@ async fn mac_copy_is_sent_and_own_writes_are_not_echoed() {
     use clipsync_agent::sync::ClipSink;
     use clipsync_agent::watch::{self as mac_watch, SystemBoard};
 
-    let user = format!("mw{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    let pass = "e2e-password-12345";
     let c = reqwest::Client::new();
-    c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
-    let mac = clipsync_agent::api::login(&server, &user, pass, "mac").await.unwrap();
-    let phone = clipsync_agent::api::login(&server, &user, pass, "phone").await.unwrap();
-    let key = crypto::generate_key();
+    let (mac_s, phone_s) = account(&server, "mw").await;
+    let (mac, phone, key) = (mac_s.token.clone(), phone_s.token.clone(), mac_s.group_key);
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -178,4 +175,39 @@ async fn mac_copy_is_sent_and_own_writes_are_not_echoed() {
     stop_tx.send(true).unwrap();
     h.await.unwrap();
     while rx.try_recv().is_ok() {}
+}
+
+/// Moving this Mac to another group from the web page: the agent is told, fetches the new key and reports it.
+#[tokio::test]
+async fn moving_the_mac_to_another_group_changes_its_key() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else { return };
+    let c = reqwest::Client::new();
+    let (mac, phone) = account(&server, "mg").await;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop, stop_rx) = watch::channel(false);
+    let params = Params { server_url: server.clone(), token: mac.token.clone(), key: mac.group_key, account_key: mac.account_key, max_clip_bytes: 1_000_000 };
+    let h = tokio::spawn(sync::run(params, Arc::new(Recorder::default()), tx, sync::new_shared(), stop_rx));
+    wait_for(&mut rx, |e| matches!(e, Event::Status(Status::Connected))).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Group(n) if n == "Default")).await;
+
+    // the phone (any device of the account) creates a group with a fresh key and moves the Mac there
+    let work_key = crypto::generate_key();
+    let wrapped = clipsync_agent::account::wrap_key(&phone.account_key, &work_key);
+    let created: serde_json::Value = c.post(format!("{server}/api/groups")).bearer_auth(&phone.token)
+        .json(&json!({"name": "Work", "wrappedKey": wrapped})).send().await.unwrap().json().await.unwrap();
+    let devices: serde_json::Value = c.get(format!("{server}/api/devices")).bearer_auth(&phone.token).send().await.unwrap().json().await.unwrap();
+    let mac_id = devices.as_array().unwrap().iter().find(|d| d["name"] == "test mac").unwrap()["id"].as_str().unwrap().to_string();
+    let r = c.put(format!("{server}/api/devices/{mac_id}/group")).bearer_auth(&phone.token)
+        .json(&json!({"groupId": created["id"]})).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+
+    match wait_for(&mut rx, |e| matches!(e, Event::KeyChanged { .. })).await {
+        Event::KeyChanged { key, group_name } => {
+            assert_eq!(key, work_key);
+            assert_eq!(group_name, "Work");
+        }
+        _ => unreachable!(),
+    }
+    h.await.unwrap(); // the loop ends so the app can restart syncing with the new key
 }
