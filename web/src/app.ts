@@ -1,6 +1,8 @@
-import { decrypt, bytesToB64Url, b64urlToBytes, importRaw } from './crypto.js';
+import { decrypt, encrypt, bytesToB64Url, b64urlToBytes, importRaw } from './crypto.js';
 import { MIN_PASSWORD_LENGTH, deriveKeys, newAccount, randomKey, unwrapKey, wrapKey, type Kdf } from './account.js';
 import { pairUri } from './pairing.js';
+import { encodeImageMeta, openBlob, parseImageMeta, sealBlob, type ImageMeta } from './blob.js';
+import { prepareImage, toPng } from './image.js';
 // @ts-expect-error vendored ES module without type declarations
 import { qrcode as makeQr } from '../vendor/qrcode.mjs';
 
@@ -22,6 +24,7 @@ const input = (id: string) => $<HTMLInputElement>(id);
 let token: string | null = localStorage.getItem(LS_TOKEN);
 let accountKeyBytes: Uint8Array<ArrayBuffer> | null = null;
 let groupKey: CryptoKey | null = null;
+let groupKeyBytes: Uint8Array<ArrayBuffer> | null = null;
 let me: Me | null = null;
 let socket: WebSocket | null = null;
 let retry = 0;
@@ -86,10 +89,13 @@ async function loadIdentity(): Promise<boolean> {
   if (!stored) { groupKey = null; showError('This browser has no key. Sign out and sign in with your password.'); return false; }
   accountKeyBytes = b64urlToBytes(stored);
   try {
-    groupKey = await importRaw(await unwrapKey(await importRaw(accountKeyBytes), me.group.wrappedKey));
+    groupKeyBytes = await unwrapKey(await importRaw(accountKeyBytes), me.group.wrappedKey);
+    groupKey = await importRaw(groupKeyBytes);
     return true;
   } catch {
     groupKey = null;
+  groupKeyBytes = null;
+    groupKeyBytes = null;
     showError('Cannot unlock this group. Sign out and sign in again.');
     return false;
   }
@@ -103,26 +109,68 @@ async function addClip(clip: ClipDto, prepend: boolean): Promise<void> {
   li.id = 'c-' + clip.id;
 
   const text = el('pre');
+  let plain: string | null = null;
   if (!groupKey) {
     text.textContent = '🔒 key missing';
   } else {
-    try { text.textContent = await decrypt(groupKey, clip.payload); }
+    try { plain = await decrypt(groupKey, clip.payload); text.textContent = plain; }
     catch { text.textContent = '⚠ cannot decrypt'; li.classList.add('broken'); }
   }
+  const image = plain === null ? null : parseImageMeta(plain);
 
   const meta = el('time', { textContent: new Date(clip.createdAt).toLocaleString() });
-  const copy = el('button', { textContent: 'Copy', disabled: li.classList.contains('broken') || !groupKey });
-  copy.addEventListener('click', async () => {
-    await navigator.clipboard.writeText(text.textContent ?? '');
-    copy.textContent = 'Copied ✓';
-    setTimeout(() => (copy.textContent = 'Copy'), 1200);
-  });
+  const copy = el('button', { textContent: image ? 'Copy image' : 'Copy', disabled: li.classList.contains('broken') || !groupKey });
+  const flash = (label: string) => { copy.textContent = label; setTimeout(() => (copy.textContent = image ? 'Copy image' : 'Copy'), 1200); };
+  const view = el('div');
+  const extra: HTMLElement[] = [];
+  if (image) {
+    text.hidden = true;
+    const img = el('img', { className: 'clip-img', alt: 'image', loading: 'lazy' });
+    if (image.thumb) img.src = `data:${image.thumbMime ?? 'image/jpeg'};base64,${image.thumb}`;
+    view.append(img);
+    let full: Blob | null = null;
+    const fetchFull = async (): Promise<Blob> => {
+      if (full) return full;
+      const res = await api('GET', `/api/blobs/${image.blob}`);
+      if (!res.ok) throw new Error(res.status === 404 ? 'The image expired and was removed from the server' : await errorText(res));
+      const bytes = await openBlob(groupKeyBytes!, new Uint8Array(await res.arrayBuffer()));
+      full = new Blob([bytes], { type: image.mime });
+      return full;
+    };
+    const guard = async (btn: HTMLButtonElement, label: string, work: () => Promise<void>) => {
+      btn.disabled = true; btn.textContent = '…';
+      try { await work(); } catch (e) { showError(e instanceof Error ? e.message : String(e)); }
+      btn.disabled = false; btn.textContent = label;
+    };
+    const open = el('button', { textContent: 'Open', className: 'secondary' });
+    open.addEventListener('click', () => guard(open, 'Open', async () => { img.src = URL.createObjectURL(await fetchFull()); }));
+    const save = el('button', { textContent: 'Save', className: 'secondary' });
+    save.addEventListener('click', () => guard(save, 'Save', async () => {
+      const a = el('a', { href: URL.createObjectURL(await fetchFull()), download: `clipsync-${clip.id.slice(0, 8)}.${image.mime.split('/')[1]}` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    }));
+    copy.addEventListener('click', () => guard(copy, 'Copy image', async () => {
+      const png = await toPng(await fetchFull());
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      flash('Copied ✓');
+    }));
+    extra.push(open, save);
+  } else {
+    copy.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(text.textContent ?? '');
+      flash('Copied ✓');
+    });
+  }
   const del = el('button', { textContent: 'Delete', className: 'secondary' });
   del.addEventListener('click', async () => {
-    if ((await api('DELETE', `/api/clips/${clip.id}`)).ok) li.remove();
+    if ((await api('DELETE', `/api/clips/${clip.id}`)).ok) {
+      li.remove();
+      if (image) void api('DELETE', `/api/blobs/${image.blob}`);
+    }
   });
 
-  li.append(text, el('div', { className: 'row' }, meta, copy, del));
+  li.append(text, view, el('div', { className: 'row' }, meta, copy, ...extra, del));
   if (prepend) list.prepend(li); else list.append(li);
   while (list.children.length > MAX_ROWS) list.lastElementChild?.remove();
 }
@@ -134,6 +182,68 @@ async function loadHistory(): Promise<void> {
   $('list').replaceChildren();
   for (const c of clips) await addClip(c, false);
   $('empty').hidden = clips.length > 0;
+}
+
+// ---- sending images ----
+async function sendImage(file: Blob): Promise<void> {
+  if (!groupKeyBytes || !groupKey || !me) return showError('Sign in first');
+  const bar = $<HTMLProgressElement>('up');
+  try {
+    bar.hidden = false; bar.removeAttribute('value'); // indeterminate: prepare + encrypt
+    const prepared = await prepareImage(file);
+    const blob = await sealBlob(groupKeyBytes, prepared.bytes);
+    const meta: ImageMeta = { blob: crypto.randomUUID(), ...prepared.meta };
+    await upload(`/api/blobs/${meta.blob}`, blob, (f) => { bar.value = f; });
+    const payload = await encrypt(groupKey, encodeImageMeta(meta));
+    const res = await api('POST', '/api/clips', { id: crypto.randomUUID(), payload, createdAt: new Date().toISOString(), groupId: me.group.id });
+    if (!res.ok) throw new Error(await errorText(res));
+    await loadHistory();
+  } catch (e) {
+    showError(e instanceof Error ? e.message : String(e));
+  } finally {
+    bar.hidden = true;
+  }
+}
+
+/** fetch() cannot report upload progress, XHR can. The body goes out as raw bytes: no base64, no JSON. */
+function upload(path: string, body: Uint8Array<ArrayBuffer>, progress: (fraction: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', path);
+    x.setRequestHeader('Authorization', `Bearer ${token}`);
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) progress(e.loaded / e.total); };
+    x.onload = () => {
+      if (x.status < 300) return resolve();
+      let msg = `Upload failed (HTTP ${x.status})`;
+      try { msg = JSON.parse(x.responseText).message ?? msg; } catch { /* keep default */ }
+      reject(new Error(msg));
+    };
+    x.onerror = () => reject(new Error('Network error while uploading'));
+    x.send(body);
+  });
+}
+
+function setupDrop(): void {
+  const drop = $('drop');
+  const pick = input('pick');
+  const first = (list: FileList | DataTransferItemList | null | undefined): Blob | null => {
+    if (!list) return null;
+    for (const it of Array.from(list as ArrayLike<File | DataTransferItem>)) {
+      const f = it instanceof File ? it : (it as DataTransferItem).kind === 'file' ? (it as DataTransferItem).getAsFile() : null;
+      if (f && f.type.startsWith('image/')) return f;
+    }
+    return null;
+  };
+  pick.addEventListener('change', () => { const f = first(pick.files); pick.value = ''; if (f) void sendImage(f); });
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = first(e.dataTransfer?.files); if (f) void sendImage(f); });
+  document.addEventListener('paste', (e) => {
+    if ((e.target as HTMLElement | null)?.closest('input, textarea')) return;
+    const f = first(e.clipboardData?.items);
+    if (f) { e.preventDefault(); void sendImage(f); }
+  });
 }
 
 // ---- devices and groups ----
@@ -371,6 +481,7 @@ function logout(): void {
 async function init(): Promise<void> {
   localStorage.removeItem('clipsync.key'); // v1: a single shared key, no longer used
 
+  setupDrop();
   $('loginForm').addEventListener('submit', (e) => { e.preventDefault(); void submitLogin(); });
   $('tabIn').addEventListener('click', () => setMode(false));
   $('tabUp').addEventListener('click', () => setMode(true));

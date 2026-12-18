@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.UUID;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.CacheControl;
@@ -33,6 +35,12 @@ public class BlobController {
     /** magic "CSB1" + 16-byte salt + at least one chunk's tag */
     private static final int MIN_SIZE = 4 + 16 + 16;
 
+    /** Uploads in flight per group: bounds the disk used by bodies that are still arriving. */
+    private static final int MAX_PARALLEL_UPLOADS = 4;
+    private final ConcurrentHashMap<UUID, Semaphore> inFlight = new ConcurrentHashMap<>();
+    /** One lock per group so "check the quota" and "claim the id" cannot interleave between parallel uploads. */
+    private final ConcurrentHashMap<UUID, Object> quotaLocks = new ConcurrentHashMap<>();
+
     private final BlobRepository blobs;
     private final BlobStore store;
     private final AppProperties props;
@@ -51,28 +59,45 @@ public class BlobController {
             if (!existing.get().groupId().equals(me.groupId())) throw notFound();
             return ResponseEntity.ok(Map.of("id", id, "duplicate", true)); // a retry after a lost response
         }
+        Semaphore slots = inFlight.computeIfAbsent(me.groupId(), g -> new Semaphore(MAX_PARALLEL_UPLOADS));
+        if (!slots.tryAcquire()) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "too_many_uploads", "too many uploads at once; try again in a moment");
+        }
         Path tmp;
         try {
-            tmp = store.receive(id, request.getInputStream(), props.maxBlobBytes());
-        } catch (BlobStore.TooLarge e) {
-            throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "blob_too_large", "image is too large (limit " + props.maxBlobBytes() + " bytes)");
+            try {
+                tmp = store.receive(id, request.getInputStream(), props.maxBlobBytes());
+            } catch (BlobStore.TooLarge e) {
+                throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "blob_too_large", "image is too large (limit " + props.maxBlobBytes() + " bytes)");
+            }
+            long size = Files.size(tmp);
+            if (size < MIN_SIZE) {
+                store.discard(tmp);
+                throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_blob", "not an encrypted blob");
+            }
+            boolean claimed;
+            synchronized (quotaLocks.computeIfAbsent(me.groupId(), g -> new Object())) {
+                if (blobs.usedBytes(me.groupId()) + size > props.groupBlobQuotaBytes()
+                        || blobs.usedBytesByUser(me.groupId()) + size > props.userBlobQuotaBytes()) {
+                    store.discard(tmp);
+                    throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "quota_exceeded", "image storage is full; old images are removed after " + props.retention());
+                }
+                // claim the id while holding the lock; the file is published right after
+                claimed = blobs.insert(id, me.groupId(), me.deviceId(), size);
+            }
+            if (!claimed) {
+                store.discard(tmp);
+                var winner = blobs.find(id);
+                if (winner.isEmpty() || !winner.get().groupId().equals(me.groupId())) throw notFound();
+                return ResponseEntity.ok(Map.of("id", id, "duplicate", true));
+            }
+            return publish(me, id, tmp, size);
+        } finally {
+            slots.release();
         }
-        long size = Files.size(tmp);
-        if (size < MIN_SIZE) {
-            store.discard(tmp);
-            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_blob", "not an encrypted blob");
-        }
-        if (blobs.usedBytes(me.groupId()) + size > props.groupBlobQuotaBytes()) {
-            store.discard(tmp);
-            throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "quota_exceeded", "this group's image storage is full; old images are removed after " + props.retention());
-        }
-        // claim the id first, then publish the file: a parallel upload of the same id can never overwrite the winner's bytes
-        if (!blobs.insert(id, me.groupId(), me.deviceId(), size)) {
-            store.discard(tmp);
-            var winner = blobs.find(id);
-            if (winner.isEmpty() || !winner.get().groupId().equals(me.groupId())) throw notFound();
-            return ResponseEntity.ok(Map.of("id", id, "duplicate", true));
-        }
+    }
+
+    private ResponseEntity<Map<String, Object>> publish(DevicePrincipal me, UUID id, Path tmp, long size) throws IOException {
         try {
             store.commit(tmp, id);
         } catch (IOException e) {

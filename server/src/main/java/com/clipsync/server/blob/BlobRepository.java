@@ -36,6 +36,15 @@ public class BlobRepository {
         return jdbc.sql("SELECT COALESCE(SUM(size), 0) FROM blobs WHERE group_id = :g").param("g", groupId).query(Long.class).single();
     }
 
+    public long usedBytesByUser(UUID groupId) {
+        return jdbc.sql("SELECT COALESCE(SUM(b.size), 0) FROM blobs b JOIN clip_groups g ON g.id = b.group_id WHERE g.user_id = (SELECT user_id FROM clip_groups WHERE id = :g)")
+                .param("g", groupId).query(Long.class).single();
+    }
+
+    public List<UUID> idsOfGroup(UUID groupId) {
+        return jdbc.sql("SELECT id FROM blobs WHERE group_id = :g").param("g", groupId).query(UUID.class).list();
+    }
+
     public boolean delete(UUID groupId, UUID id) {
         return jdbc.sql("DELETE FROM blobs WHERE id = :id AND group_id = :g").param("id", id).param("g", groupId).update() == 1;
     }

@@ -93,4 +93,39 @@ class BlobsIntegrationTest extends ApiTestSupport {
         assertThat(put(t, UUID.randomUUID(), bytes(5000)).statusCode()).isEqualTo(201);
         assertThat(get(t, first).statusCode()).isEqualTo(404);
     }
+
+    @Test
+    void parallelUploadsCannotJumpOverTheQuota() throws Exception {
+        String t = login(register(unique("par"), PASS), PASS, "mac");
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            var futures = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+            for (int i = 0; i < 4; i++) {
+                UUID id = UUID.randomUUID();
+                futures.add(pool.submit(() -> put(t, id, bytes(150_000)).statusCode()));
+            }
+            int created = 0;
+            for (var f : futures) if (f.get() == 201) created++;
+            assertThat(created).isEqualTo(2); // quota 300000 holds exactly two of them
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void deletingAGroupRemovesItsFilesToo() throws Exception {
+        String u = register(unique("gdel"), PASS);
+        String a = login(u, PASS, "mac");
+        String work = call("POST", "/api/groups", a, Map.of("name", "Work", "wrappedKey", randomWrappedKey())).body().get("id").asString();
+        String devA = call("GET", "/api/me", a, null).body().get("deviceId").asString();
+        String home = call("GET", "/api/me", a, null).body().get("group").get("id").asString();
+        call("PUT", "/api/devices/" + devA + "/group", a, Map.of("groupId", work));
+        UUID id = UUID.randomUUID();
+        assertThat(put(a, id, bytes(2000)).statusCode()).isEqualTo(201);
+        var file = java.nio.file.Path.of("target/test-blobs", id + ".blob");
+        assertThat(file).exists();
+        call("PUT", "/api/devices/" + devA + "/group", a, Map.of("groupId", home));
+        assertThat(call("DELETE", "/api/groups/" + work, a, null).status()).isEqualTo(204);
+        assertThat(file).doesNotExist();
+    }
 }

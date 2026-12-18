@@ -25,3 +25,4 @@ clipsync:
   blob-dir: ${BLOB_DIR:blobs}
   max-blob-bytes: ${MAX_BLOB_BYTES:10493952}
   group-blob-quota-bytes: ${GROUP_BLOB_QUOTA_BYTES:268435456}
+  user-blob-quota-bytes: ${USER_BLOB_QUOTA_BYTES:536870912}
