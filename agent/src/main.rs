@@ -95,6 +95,7 @@ enum UserEvent {
     Sync(Event),
     LoggedIn { token: String, account_key: Key, group_key: Key, group_name: String, server_url: String, username: String },
     Info(String),
+    ShareAnswer(bool),
     ServerUrl(String),
     MaxClip(usize),
 }
@@ -438,14 +439,25 @@ impl App {
                 self.cfg.username = username;
                 if !self.cfg.autostart_initialized {
                     self.cfg.autostart_initialized = true;
-                    // first sign-in: sharing starts on, otherwise nothing seems to happen (it is one click in the menu to turn off)
-                    self.cfg.send_mac_clipboard = true;
-                    notify("Signed in. This computer's clipboard is now shared with your other devices (turn it off in the tray menu).");
                     if let Err(e) = set_autostart(self.cfg.autostart) { notify(&format!("Could not enable launch at login: {e}")); }
                 }
                 self.save_cfg();
                 self.shared = sync::new_shared();
                 self.start_sync();
+                if !self.cfg.share_asked {
+                    // asked once, in its own thread (the dialog blocks); only an explicit Yes turns sharing on
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let yes = platform::confirm("Share what you copy on this computer with your other devices?\n\nText, images and copied files are encrypted here and sent to your devices. Items from password managers are never sent. You can change this any time in the tray menu.");
+                        let _ = proxy.send_event(UserEvent::ShareAnswer(yes));
+                    });
+                }
+            }
+            UserEvent::ShareAnswer(yes) => {
+                self.cfg.share_asked = true;
+                self.cfg.send_mac_clipboard = yes;
+                self.save_cfg();
+                self.start_watch();
             }
             UserEvent::ServerUrl(u) => {
                 if u != self.cfg.server_url {

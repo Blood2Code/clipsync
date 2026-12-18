@@ -172,3 +172,19 @@ if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($s.Text + "`n" + $u.Text + 
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r').to_string());
     Some(Some((lines.next()?, lines.next()?, lines.next()?)))
 }
+
+/// A blocking yes/no question. Anything but an explicit "Yes" (closed, error) is false.
+pub fn confirm(message: &str) -> bool {
+    const SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$r = [System.Windows.Forms.MessageBox]::Show($env:CS_MSG, 'ClipSync', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly')
+if ($r -eq 'Yes') { exit 0 } else { exit 1 }
+"#;
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT])
+        .env("CS_MSG", message)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
