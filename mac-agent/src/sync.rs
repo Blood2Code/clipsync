@@ -14,6 +14,9 @@ use tokio_tungstenite::tungstenite::Message;
 /// Where decrypted text goes. The app implements this with the system pasteboard.
 pub trait ClipSink: Send + Sync {
     fn set_text(&self, text: &str) -> Result<(), String>;
+    fn set_image(&self, _image: &image::RgbaImage) -> Result<(), String> {
+        Err("this clipboard cannot take images".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +132,9 @@ impl Ctx {
             )));
             return false;
         }
+        if let Some(meta) = crate::blob::parse_image_meta(&text) {
+            return self.handle_image(dto, meta, apply);
+        }
         let applied = if apply {
             match self.sink.set_text(&text) {
                 Ok(()) => true,
@@ -143,6 +149,42 @@ impl Ctx {
         self.emit(Event::Clip {
             item: ClipItem { id: dto.id.clone(), text, created_at: dto.created_at.clone() },
             applied,
+        });
+        true
+    }
+}
+
+impl Ctx {
+    /// An image clip: the clip itself is tiny; the bytes are fetched, decrypted and put on the pasteboard in the background.
+    fn handle_image(&self, dto: &ClipDto, meta: crate::blob::ImageMeta, apply: bool) -> bool {
+        let label = format!("🖼 Image {}×{}", meta.w, meta.h);
+        let item = ClipItem { id: dto.id.clone(), text: label, created_at: dto.created_at.clone() };
+        if !apply {
+            self.emit(Event::Clip { item, applied: false });
+            return true;
+        }
+        let (p, sink, tx) = (self.p.clone(), self.sink.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let result = async {
+                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob).await.map_err(|e| e.to_string())?;
+                let key = p.key;
+                let img = tokio::task::spawn_blocking(move || {
+                    let bytes = crate::blob::open(&key, &blob).map_err(str::to_string)?;
+                    crate::image::decode(&bytes)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                sink.set_image(&img)
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(Event::Clip { item, applied: true });
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Notice(format!("Could not receive an image: {e}")));
+                }
+            }
         });
         true
     }

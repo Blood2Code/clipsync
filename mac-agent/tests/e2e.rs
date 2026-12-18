@@ -211,3 +211,70 @@ async fn moving_the_mac_to_another_group_changes_its_key() {
     }
     h.await.unwrap(); // the loop ends so the app can restart syncing with the new key
 }
+
+/// A pasteboard stand-in that holds one image and counts down changes.
+struct ImageBoard(image::RgbaImage);
+impl clipsync_agent::watch::Board for ImageBoard {
+    fn change_count(&self) -> i64 {
+        // starts at 1, then 2: the watcher ignores what is there when it starts and sends the "new" copy
+        static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n < 3 { 1 } else { 2 }
+    }
+    fn snapshot(&self) -> clipsync_agent::watch::Snapshot {
+        clipsync_agent::watch::Snapshot { types: vec!["public.png".into()], text: None, has_image: true }
+    }
+    fn read_image(&self) -> Option<image::RgbaImage> {
+        Some(self.0.clone())
+    }
+}
+
+#[derive(Default)]
+struct ImageRecorder(Mutex<Vec<image::RgbaImage>>);
+impl ClipSink for ImageRecorder {
+    fn set_text(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_image(&self, img: &image::RgbaImage) -> Result<(), String> {
+        self.0.lock().unwrap().push(img.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_image_copied_on_one_mac_arrives_pixel_for_pixel_on_another() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else { return };
+    let (a, b) = account(&server, "img").await;
+    // a "screenshot": flat colour areas, with transparency
+    let img = image::RgbaImage::from_fn(900, 600, |x, y| image::Rgba([(x / 100 * 25) as u8, (y / 75 * 30) as u8, 180, if x < 20 { 128 } else { 255 }]));
+
+    // receiver: the second device
+    let sink = Arc::new(ImageRecorder::default());
+    let (rtx, mut rrx) = mpsc::unbounded_channel();
+    let (rstop_tx, rstop_rx) = watch::channel(false);
+    let rparams = Params { server_url: server.clone(), token: b.token.clone(), key: b.group_key, account_key: b.account_key, max_clip_bytes: 1_000_000 };
+    let rh = tokio::spawn(sync::run(rparams, sink.clone(), rtx, sync::new_shared(), rstop_rx));
+    wait_for(&mut rrx, |e| matches!(e, Event::Status(Status::Connected))).await;
+
+    // sender: the first device, watching a fake pasteboard
+    let (tx, mut srx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000 };
+    let h = tokio::spawn(clipsync_agent::watch::run(Arc::new(ImageBoard(img.clone())), params, tx, stop_rx));
+
+    wait_for(&mut rrx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
+    let got = sink.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].as_raw(), img.as_raw(), "lossless: every pixel must match");
+
+    // the server only ever held ciphertext: the clip list shows an announcement, the blob is not a WebP
+    let clips: Vec<serde_json::Value> = reqwest::Client::new().get(format!("{server}/api/clips")).bearer_auth(&b.token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(clips.len(), 1);
+    assert!(!clips[0]["payload"].as_str().unwrap().contains("clipsync:image"));
+    while srx.try_recv().is_ok() {}
+
+    stop_tx.send(true).unwrap();
+    rstop_tx.send(true).unwrap();
+    h.await.unwrap();
+    rh.await.unwrap();
+}

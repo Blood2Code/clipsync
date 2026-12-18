@@ -27,11 +27,17 @@ const PRIVATE_TYPES: [&str; 4] = [
 pub struct Snapshot {
     pub types: Vec<String>,
     pub text: Option<String>,
+    /// the pasteboard holds a PNG or TIFF image
+    pub has_image: bool,
 }
 
 pub trait Board: Send + Sync {
     fn change_count(&self) -> i64;
     fn snapshot(&self) -> Snapshot;
+    /// The image on the pasteboard, if any (decoding can be slow: call it off the polling path when possible).
+    fn read_image(&self) -> Option<image::RgbaImage> {
+        None
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +46,8 @@ pub enum Decision {
     OwnWrite,
     Private,
     NotText,
+    /// Only an image is on the pasteboard
+    SendImage,
     Empty,
     TooLarge,
 }
@@ -53,6 +61,7 @@ pub fn decide(change_count: i64, own_change: i64, snap: &Snapshot, max_clip_byte
         return Decision::Private;
     }
     match snap.text.as_deref() {
+        None if snap.has_image => Decision::SendImage,
         None => Decision::NotText,
         Some("") => Decision::Empty,
         Some(t) if t.trim().is_empty() => Decision::Empty,
@@ -73,9 +82,15 @@ impl Board for SystemBoard {
     fn snapshot(&self) -> Snapshot {
         use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
         let pb = NSPasteboard::generalPasteboard();
-        let types = pb.types().map(|a| a.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
+        let types: Vec<String> = pb.types().map(|a| a.iter().map(|t| t.to_string()).collect()).unwrap_or_default();
         let text = pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string());
-        Snapshot { types, text }
+        let has_image = types.iter().any(|t| t == "public.png" || t == "public.tiff");
+        Snapshot { types, text, has_image }
+    }
+
+    fn read_image(&self) -> Option<image::RgbaImage> {
+        let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
+        image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
     }
 }
 
@@ -111,6 +126,15 @@ pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Eve
                     return;
                 }
             }
+            Decision::SendImage => {
+                let b = board.clone();
+                let img = tokio::task::spawn_blocking(move || b.read_image()).await.ok().flatten();
+                if let Some(img) = img {
+                    if send_image(&p, img, &tx, &mut stop).await == Sent::AuthFailed {
+                        return;
+                    }
+                }
+            }
             Decision::TooLarge => {
                 let _ = tx.send(Event::Notice(format!(
                     "The copied text is over your {} KB limit and was not sent to the phone.",
@@ -126,6 +150,48 @@ pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Eve
 enum Sent {
     Ok,
     AuthFailed,
+}
+
+/// Compress, encrypt, upload the bytes as one raw blob, then announce it with a small encrypted clip.
+async fn send_image(p: &Params, img: image::RgbaImage, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
+    let key = p.key;
+    let prepared = tokio::task::spawn_blocking(move || {
+        crate::image::prepare(&img).map(|mut pr| {
+            pr.meta.blob = uuid::Uuid::new_v4().to_string();
+            let blob = crate::blob::seal(&key, &pr.bytes);
+            (pr.meta, blob)
+        })
+    })
+    .await;
+    let (meta, blob) = match prepared {
+        Ok(Ok(x)) => x,
+        Ok(Err(m)) => {
+            let _ = tx.send(Event::Notice(format!("The copied image was not sent: {m}")));
+            return Sent::Ok;
+        }
+        Err(_) => return Sent::Ok,
+    };
+    for attempt in 0..4u32 {
+        match api::put_blob(&p.server_url, &p.token, &meta.blob, blob.clone()).await {
+            PostOutcome::Sent | PostOutcome::Duplicate => break,
+            PostOutcome::Unauthorized => return Sent::AuthFailed,
+            PostOutcome::Rejected(m) => {
+                let _ = tx.send(Event::Notice(format!("The copied image was not sent: {m}")));
+                return Sent::Ok;
+            }
+            PostOutcome::Retry(m) => {
+                if attempt == 3 {
+                    let _ = tx.send(Event::Notice(format!("Could not send the image: {m}")));
+                    return Sent::Ok;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1 << attempt)) => {}
+                    _ = stop.changed() => return Sent::Ok,
+                }
+            }
+        }
+    }
+    send(p, &crate::blob::encode_image_meta(&meta), tx, stop).await
 }
 
 async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
@@ -164,7 +230,7 @@ mod tests {
     use super::*;
 
     fn snap(types: &[&str], text: Option<&str>) -> Snapshot {
-        Snapshot { types: types.iter().map(|s| s.to_string()).collect(), text: text.map(str::to_string) }
+        Snapshot { types: types.iter().map(|s| s.to_string()).collect(), text: text.map(str::to_string), has_image: types.iter().any(|t| *t == "public.png") }
     }
 
     #[test]
@@ -186,7 +252,9 @@ mod tests {
 
     #[test]
     fn skips_non_text_blank_and_oversized() {
-        assert_eq!(decide(2, -1, &snap(&["public.png"], None), 1000), Decision::NotText);
+        assert_eq!(decide(2, -1, &snap(&["public.png"], None), 1000), Decision::SendImage);
+        assert_eq!(decide(2, -1, &snap(&["public.rtf"], None), 1000), Decision::NotText);
+        assert_eq!(decide(2, -1, &snap(&["public.png", "org.nspasteboard.ConcealedType"], None), 1000), Decision::Private);
         assert_eq!(decide(2, -1, &snap(&[], Some("")), 1000), Decision::Empty);
         assert_eq!(decide(2, -1, &snap(&[], Some("  \n ")), 1000), Decision::Empty);
         assert_eq!(decide(2, -1, &snap(&[], Some("abcdef")), 5), Decision::TooLarge);

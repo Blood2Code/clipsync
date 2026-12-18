@@ -4,8 +4,10 @@
 pub mod account;
 pub mod api;
 pub mod auth;
+pub mod blob;
 pub mod config;
 pub mod crypto;
+pub mod image;
 pub mod pairing;
 pub mod pasteboard;
 pub mod sync;
