@@ -6,7 +6,7 @@ description = "ClipSync Mac menu bar agent"
 
 [dependencies]
 aes-gcm = "0.11.1"
-arboard = "3.7.0"
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 argon2 = "0.6.0"
 base64 = "0.23.1"
 chrono = "0.4.46"
@@ -14,9 +14,6 @@ futures-util = "0.3.34"
 hkdf = "0.13.0"
 image = "0.25.10"
 keyring = "4.2.0"
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard"] }
-objc2-foundation = "0.3.2"
 qrcode = "0.15.0"
 rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "query"] }
@@ -30,3 +27,14 @@ tray-icon = "0.28.0"
 unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["v4"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard"] }
+objc2-foundation = "0.3.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange"] }
+notify-rust = "4"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+notify-rust = "4"

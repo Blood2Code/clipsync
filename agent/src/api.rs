@@ -46,7 +46,7 @@ struct StartResponse {
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent(concat!("clipsync-mac-agent/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("clipsync-agent/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
 }
@@ -113,7 +113,7 @@ pub async fn prelogin(server: &str, username: &str) -> Result<(String, crate::ac
 pub async fn login(server: &str, username: &str, auth_key: &str, device_name: &str) -> Result<String, ApiError> {
     let res = client()
         .post(format!("{server}/api/auth/login"))
-        .json(&json!({"username": username, "authKey": auth_key, "deviceName": device_name, "kind": "mac"}))
+        .json(&json!({"username": username, "authKey": auth_key, "deviceName": device_name, "kind": crate::platform::KIND}))
         .send()
         .await
         .map_err(net)?;
@@ -190,7 +190,7 @@ pub async fn fetch_group_key_for(p: &crate::sync::Params) -> Result<(crate::cryp
 fn blob_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
-        .user_agent(concat!("clipsync-mac-agent/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("clipsync-agent/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
 }

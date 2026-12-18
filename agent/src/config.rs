@@ -1,5 +1,5 @@
-//! Non-secret settings, stored as JSON in ~/Library/Application Support/ClipSync/config.json.
-//! The device token and the encryption key live in the macOS Keychain, never here.
+//! Non-secret settings, stored as JSON in the user's config directory (macOS: ~/Library/Application Support/ClipSync,
+//! Windows: %APPDATA%\ClipSync, Linux: ~/.config/clipsync). The device token and the keys live in the OS secret store, never here.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -37,8 +37,22 @@ pub fn data_dir() -> PathBuf {
     if let Ok(p) = std::env::var("CLIPSYNC_HOME") {
         return PathBuf::from(p);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join("Library/Application Support/ClipSync")
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join("Library/Application Support/ClipSync")
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("ClipSync")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config"))
+            .join("clipsync")
+    }
 }
 
 impl Config {

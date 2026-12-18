@@ -61,7 +61,7 @@ pub async fn register(server: &str, username: &str, password: &str, device_name:
             "username": username, "salt": salt, "authKey": derived.auth_key, "groupName": "Default",
             "wrappedAccountKey": account::wrap_key(&derived.kek, &account_key),
             "wrappedGroupKey": account::wrap_key(&account_key, &group_key),
-            "deviceName": device_name, "kind": "mac",
+            "deviceName": device_name, "kind": crate::platform::KIND,
         }))
         .send()
         .await

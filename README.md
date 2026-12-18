@@ -8,7 +8,7 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 |---|---|---|
 | `server/` | Java 21, Spring Boot 4, PostgreSQL, Flyway | ✅ stage 1 |
 | `web/` | HTML + TypeScript (served by the server) | ✅ stage 1 |
-| `mac-agent/` | Rust menu-bar app, see [mac-agent/README.md](mac-agent/README.md) | ✅ stage 2 |
+| `agent/` | Rust menu-bar app, see [agent/README.md](agent/README.md) | ✅ stage 2 |
 | `android-keyboard/` | The Android app: a HeliBoard keyboard fork with ClipSync built in, see [android-keyboard/CLIPSYNC.md](android-keyboard/CLIPSYNC.md) | ✅ stages 3-4 |
 | `android-core/` | shared Android library: keys, crypto, API, offline queue, send rules | ✅ |
 | `tests/vectors/` | shared crypto test vectors (AES-GCM clips, password → keys, image blobs) | ✅ |
@@ -129,7 +129,7 @@ node scripts/gen-account-vectors.mjs   # regenerate tests/vectors/account.json (
 
 # end-to-end against a running server (registration must be enabled; they create throw-away accounts):
 CLIPSYNC_E2E_SERVER=http://localhost:8080 npm test                                   # in web/
-CLIPSYNC_E2E_SERVER=http://localhost:8080 cargo test                                 # in mac-agent/
+CLIPSYNC_E2E_SERVER=http://localhost:8080 cargo test                                 # in agent/
 CLIPSYNC_E2E_SERVER=http://localhost:8080 gradle :clipsync-core:testDebugUnitTest    # in android-keyboard/
 ```
 

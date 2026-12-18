@@ -1,4 +1,5 @@
-//! ClipSync menu bar agent for macOS.
+//! ClipSync tray agent for macOS, Windows and Linux. OS-specific parts live in `platform`.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use clipsync_agent::api;
 use clipsync_agent::config::{self, Config};
@@ -6,14 +7,15 @@ use clipsync_agent::auth;
 use clipsync_agent::crypto::Key;
 use clipsync_agent::pairing;
 use clipsync_agent::pasteboard::Pasteboard;
+use clipsync_agent::platform::{self, notify, open, prompt, set_autostart};
 use clipsync_agent::watch::{self as mac_watch, SystemBoard};
 use clipsync_agent::sync::{self, ClipItem, ClipSink, Event, Params, SharedState, Status};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use tao::event::{Event as TaoEvent, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+#[cfg(target_os = "macos")]
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
@@ -22,9 +24,8 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 const KEYCHAIN_SERVICE: &str = "ClipSync";
 const HISTORY_SHOWN: usize = 10;
-const LAUNCH_AGENT_LABEL: &str = "com.clipsync.agent";
 
-// ---------------------------------------------------------------- secrets (macOS Keychain)
+// ---------------------------------------------------------------- secrets (the OS secret store)
 
 fn entry(name: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, name).ok()
@@ -50,7 +51,7 @@ fn store_secret(name: &str, secret: &[u8]) -> Result<(), String> {
 fn store_credentials(token: &str, account_key: &Key, group_key: &Key) -> Result<(), String> {
     entry("device-token").ok_or("keychain unavailable")?.set_password(token).map_err(|e| e.to_string())?;
     store_secret("account-key", account_key)?;
-    store_secret("encryption-key", group_key) // the key of the group this Mac is in
+    store_secret("encryption-key", group_key) // the key of the group this computer is in
 }
 
 fn clear_credentials() {
@@ -59,56 +60,6 @@ fn clear_credentials() {
             let _ = e.delete_credential();
         }
     }
-}
-
-// ---------------------------------------------------------------- macOS helpers
-
-/// Native text prompt. Values are passed as argv so quotes in them can never break the script.
-fn prompt(message: &str, default: &str, hidden: bool) -> Option<String> {
-    let hidden = if hidden { "with hidden answer" } else { "" };
-    let out = Command::new("osascript")
-        .args([
-            "-e", "on run argv",
-            "-e", &format!("text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) {hidden} with title \"ClipSync\" buttons {{\"Cancel\", \"OK\"}} default button \"OK\")"),
-            "-e", "end run",
-            message, default,
-        ])
-        .output()
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
-}
-
-fn notify(message: &str) {
-    let _ = Command::new("osascript")
-        .args(["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"ClipSync\"", "-e", "end run", message])
-        .status();
-}
-
-fn open(target: &str) {
-    let _ = Command::new("open").arg(target).status();
-}
-
-fn launch_agent_path() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/LaunchAgents").join(format!("{LAUNCH_AGENT_LABEL}.plist"))
-}
-
-fn set_autostart(on: bool) -> Result<(), String> {
-    let path = launch_agent_path();
-    if !on {
-        return match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-        };
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LAUNCH_AGENT_LABEL}</string>\n<key>ProgramArguments</key><array><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n",
-        xml(&exe.to_string_lossy())
-    );
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(path, plist).map_err(|e| e.to_string())
 }
 
 fn make_icon() -> Icon {
@@ -198,7 +149,7 @@ impl App {
         self.start_watch();
     }
 
-    /// Mac → phone: only while the user has turned it on, and never while paused or signed out.
+    /// Computer → other devices: only while the user has turned it on, and never while paused or signed out.
     fn start_watch(&mut self) {
         self.stop_watch();
         if !self.cfg.send_mac_clipboard || self.cfg.paused || !self.signed_in() || self.cfg.server_url.is_empty() {
@@ -273,7 +224,7 @@ impl App {
                 let _ = recent.append(&item(&format!("clip:{i}"), &line, true));
             }
             let _ = menu.append(&recent);
-            let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Send my Mac clipboard to phone", true, self.cfg.send_mac_clipboard, None));
+            let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Send this computer's clipboard to my other devices", true, self.cfg.send_mac_clipboard, None));
             let _ = menu.append(&item("web", "Open web", true));
             let _ = menu.append(&item("qr", "Pair phone (show QR)…", true));
         } else {
@@ -287,7 +238,7 @@ impl App {
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
         if self.signed_in() {
             let _ = settings.append(&PredefinedMenuItem::separator());
-            let _ = settings.append(&item("signout", "Sign out (removes keys from Keychain)", true));
+            let _ = settings.append(&item("signout", &format!("Sign out (removes keys from the {})", platform::SECRET_STORE), true));
         }
         let _ = menu.append(&settings);
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -318,7 +269,7 @@ impl App {
             let url = match config::normalize_server_url(&url) { Ok(u) => u, Err(e) => return info(&e) };
             let Some(username) = prompt("Username", &user, false) else { return };
             let Some(password) = prompt("Password", "", true) else { return };
-            let device = format!("Mac ({})", std::env::var("USER").unwrap_or_default());
+            let device = platform::device_name();
             // the password is turned into keys right here (about a second); only a derived value reaches the server
             match handle.block_on(auth::sign_in(&url, username.trim(), &password, &device)) {
                 Ok(s) => match store_credentials(&s.token, &s.account_key, &s.group_key) {
@@ -328,7 +279,7 @@ impl App {
                             server_url: url, username: username.trim().to_string(),
                         });
                     }
-                    Err(e) => info(&format!("Could not save to Keychain: {e}")),
+                    Err(e) => info(&format!("Could not save to the {}: {e}", platform::SECRET_STORE)),
                 },
                 Err(e) => info(&format!("Sign-in failed: {e}")),
             }
@@ -440,7 +391,7 @@ impl App {
         match ev {
             UserEvent::Menu(e) => { let id = e.id.0.clone(); self.on_menu(&id, cf); return; }
             UserEvent::Sync(Event::Status(s)) => {
-                if s == Status::AuthFailed { notify("This Mac was signed out by the server. Sign in again from the menu."); }
+                if s == Status::AuthFailed { notify("This computer was signed out by the server. Sign in again from the menu."); }
                 self.status = s;
             }
             UserEvent::Sync(Event::Clip { item, .. }) => {
@@ -453,13 +404,13 @@ impl App {
             UserEvent::Sync(Event::Notice(m)) | UserEvent::Info(m) => notify(&m),
             UserEvent::Sync(Event::Group(name)) => self.group_name = name,
             UserEvent::Sync(Event::KeyChanged { key, group_name }) => {
-                // this Mac was moved to another group: its clips are encrypted with that group's key
-                if let Err(e) = store_secret("encryption-key", &key) { notify(&format!("Could not save to Keychain: {e}")); }
+                // this computer was moved to another group: its clips are encrypted with that group's key
+                if let Err(e) = store_secret("encryption-key", &key) { notify(&format!("Could not save to the {}: {e}", platform::SECRET_STORE)); }
                 self.key = Some(key);
                 self.group_name = group_name.clone();
                 self.history.clear();
                 self.shared = sync::new_shared();
-                notify(&format!("This Mac is now in the group \"{group_name}\"."));
+                notify(&format!("This computer is now in the group \"{group_name}\"."));
                 self.start_sync();
             }
             UserEvent::LoggedIn { token, account_key, group_key, group_name, server_url, username } => {
@@ -497,13 +448,22 @@ impl App {
 }
 
 fn create_private_dir(dir: &PathBuf) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string()) // the per-user temp directory is already private
+    }
 }
 
 fn main() {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().expect("tokio runtime");
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    #[cfg(target_os = "macos")]
     event_loop.set_activation_policy(ActivationPolicy::Accessory); // menu bar only, no Dock icon
     let proxy = event_loop.create_proxy();
 
@@ -531,10 +491,12 @@ fn main() {
         *cf = ControlFlow::Wait;
         match event {
             TaoEvent::NewEvents(StartCause::Init) => {
-                app.tray = TrayIconBuilder::new()
-                    .with_icon_templated(make_icon())
-                    .with_menu(Box::new(app.build_menu()))
-                    .with_tooltip("ClipSync")
+                let builder = TrayIconBuilder::new().with_menu(Box::new(app.build_menu())).with_tooltip("ClipSync");
+                #[cfg(target_os = "macos")]
+                let builder = builder.with_icon_templated(make_icon());
+                #[cfg(not(target_os = "macos"))]
+                let builder = builder.with_icon(make_icon());
+                app.tray = builder
                     .build()
                     .map_err(|e| eprintln!("tray error: {e}"))
                     .ok();

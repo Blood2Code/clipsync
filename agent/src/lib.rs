@@ -9,6 +9,7 @@ pub mod config;
 pub mod crypto;
 pub mod image;
 pub mod pairing;
+pub mod platform;
 pub mod pasteboard;
 pub mod sync;
 pub mod watch;
