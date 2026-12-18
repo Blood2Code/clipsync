@@ -86,7 +86,7 @@ Open http://localhost:8080 (`localhost` counts as a secure context, so WebCrypto
 | `RETENTION` | 24h | clips older than this are deleted |
 | `PAIR_CODE_TTL` | 5m | pairing code lifetime |
 | `AUTH_ATTEMPTS`, `AUTH_WINDOW` | 10, 15m | login/register/prelogin/claim rate limit |
-| `SALT_PEPPER` | random per start | keeps the fake salt for unknown usernames stable across restarts (set it if you restart often) |
+| `SALT_PEPPER` | random per start | keeps the fake salt for unknown usernames stable, so usernames cannot be probed. docker compose requires it; never change it later |
 | `FORWARD_HEADERS_STRATEGY` | none | `framework` behind a reverse proxy |
 
 ## API
