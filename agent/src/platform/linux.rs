@@ -34,9 +34,15 @@ fn targets() -> Option<Vec<String>> {
     };
     match out {
         Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()),
-        Ok(_) => Some(Vec::new()), // the tool ran but there is nothing on the clipboard
-        Err(_) => None,
+        // a non-zero exit only means "empty clipboard" if the tool says so; any other failure is "cannot tell"
+        Ok(o) if is_empty_clipboard_message(&String::from_utf8_lossy(&o.stderr)) => Some(Vec::new()),
+        Ok(_) | Err(_) => None,
     }
+}
+
+fn is_empty_clipboard_message(stderr: &str) -> bool {
+    let s = stderr.to_lowercase();
+    s.contains("nothing is copied") || s.contains("no selection") || s.contains("target targets not available") || s.contains("error: target")
 }
 
 fn text() -> Option<String> {
@@ -74,7 +80,8 @@ impl Board for SystemBoard {
         let has_image = types.iter().any(|t| t == "image/png");
         let text = text();
         // the clipboard may have changed between the two reads: look at the formats once more
-        if targets().is_some_and(|again| again != types) {
+        // (and a clipboard that holds text must advertise at least one format: an empty list next to text is not believable)
+        if targets().as_ref() != Some(&types) || (text.is_some() && types.is_empty()) {
             types.push(crate::watch::UNVERIFIABLE.to_string());
         }
         Snapshot { text, types, has_image }
@@ -139,4 +146,17 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     let entry = format!("[Desktop Entry]\nType=Application\nName=ClipSync\nExec=\"{quoted}\"\nX-GNOME-Autostart-enabled=true\nTerminal=false\n");
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(path, entry).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_messages_count_as_an_empty_clipboard() {
+        assert!(is_empty_clipboard_message("Nothing is copied\n"));
+        assert!(is_empty_clipboard_message("Error: target TARGETS not available"));
+        assert!(!is_empty_clipboard_message("Failed to connect to a Wayland server"));
+        assert!(!is_empty_clipboard_message(""));
+    }
 }

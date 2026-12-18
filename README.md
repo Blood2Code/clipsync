@@ -8,7 +8,7 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 |---|---|---|
 | `server/` | Java 21, Spring Boot 4, PostgreSQL, Flyway | ✅ stage 1 |
 | `web/` | HTML + TypeScript (served by the server) | ✅ stage 1 |
-| `agent/` | Rust menu-bar app, see [agent/README.md](agent/README.md) | ✅ stage 2 |
+| `agent/` | Rust tray app for macOS, Windows and Linux, see [agent/README.md](agent/README.md) | ✅ (Windows and Linux: built and unit-tested in CI, not yet tried on real machines) |
 | `android-keyboard/` | The Android app: a HeliBoard keyboard fork with ClipSync built in, see [android-keyboard/CLIPSYNC.md](android-keyboard/CLIPSYNC.md) | ✅ stages 3-4 |
 | `android-core/` | shared Android library: keys, crypto, API, offline queue, send rules | ✅ |
 | `tests/vectors/` | shared crypto test vectors (AES-GCM clips, password → keys, image blobs) | ✅ |
@@ -22,7 +22,8 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 - Images (up to 10 MB): copy an image on the Mac or the phone, or paste/drop one on the web page; it appears on the others.
   PNG screenshots are re-encoded as lossless WebP, photos stay JPEG/WebP, and a 240 px preview arrives first. The bytes travel
   as one raw encrypted blob (no base64, no JSON) over a separate endpoint; see `tests/vectors/blob.json` for the format.
-- Still to do: files, Windows and Linux apps.
+- Windows and Linux use the same agent as the Mac; ready-made binaries come from the GitHub Actions run (artifacts) or from a release tagged `agent-v*`.
+- Still to do: files.
 
 ## Security model
 

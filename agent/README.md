@@ -55,3 +55,21 @@ CLIPSYNC_E2E_SERVER=http://localhost:8080 CLIPSYNC_E2E_PASTEBOARD=1 cargo test -
 ```
 
 The first run of an unsigned binary may make Keychain ask for permission. Choose "Always Allow".
+
+
+## Windows and Linux
+
+One codebase, three platforms; the OS-specific parts are in `src/platform/`.
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Secrets (token, keys) | Keychain | Credential Manager | Secret Service (GNOME Keyring / KWallet) |
+| Config | `~/Library/Application Support/ClipSync` | `%APPDATA%\ClipSync` | `~/.config/clipsync` |
+| Sign-in dialog | osascript | small PowerShell form (password masked) | `zenity` or `kdialog` |
+| Launch at login | LaunchAgent | `HKCU\...\Run` | `~/.config/autostart` |
+| Clipboard changes | pasteboard change count | clipboard sequence number | content comparison |
+| Skips password-manager copies | yes (nspasteboard.org types) | yes (`ExcludeClipboardContentFromMonitorProcessing` and friends) | yes, needs `wl-clipboard` (Wayland) or `xclip` (X11); without it nothing is sent |
+
+Linux needs a tray: GNOME shows it only with the AppIndicator extension. Build deps on Debian/Ubuntu:
+`libgtk-3-dev libayatana-appindicator3-dev libxdo-dev`. CI builds all three (`.github/workflows/agent.yml`); tag `agent-vX.Y.Z`
+to publish binaries as a GitHub release. Windows and Linux builds are unit-tested in CI but have not been run on real desktops yet.
