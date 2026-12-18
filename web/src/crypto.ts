@@ -34,24 +34,38 @@ export async function importKey(keyB64url: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
-export async function encrypt(key: CryptoKey, text: string): Promise<string> {
+/** AES-256-GCM over raw bytes (also used to wrap keys). Output: base64( nonce || ciphertext || tag ). */
+export async function encryptBytes(key: CryptoKey, plain: Uint8Array<ArrayBuffer>): Promise<string> {
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_LEN));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, new TextEncoder().encode(text)));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, plain));
   const out = new Uint8Array(NONCE_LEN + ct.length);
   out.set(nonce, 0);
   out.set(ct, NONCE_LEN);
   return bytesToB64(out);
 }
 
-export async function decrypt(key: CryptoKey, payload: string): Promise<string> {
+export async function decryptBytes(key: CryptoKey, payload: string): Promise<Uint8Array<ArrayBuffer>> {
   const raw = b64ToBytes(payload);
   if (raw.length < NONCE_LEN + TAG_LEN) throw new Error('payload too short');
-  const plain = await crypto.subtle.decrypt(
+  return new Uint8Array(await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: raw.slice(0, NONCE_LEN) },
     key,
     raw.slice(NONCE_LEN),
-  );
-  return new TextDecoder('utf-8', { fatal: true }).decode(plain);
+  ));
+}
+
+export async function encrypt(key: CryptoKey, text: string): Promise<string> {
+  return encryptBytes(key, new TextEncoder().encode(text));
+}
+
+export async function decrypt(key: CryptoKey, payload: string): Promise<string> {
+  return new TextDecoder('utf-8', { fatal: true }).decode(await decryptBytes(key, payload));
+}
+
+/** An AES-256-GCM key from 32 raw bytes. Not extractable: the bytes stay wherever the caller keeps them. */
+export async function importRaw(raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  if (raw.length !== 32) throw new Error(`Key must be 32 bytes, got ${raw.length}`);
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
 export function bytesToB64Url(bytes: Uint8Array): string {
