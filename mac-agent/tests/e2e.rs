@@ -1,0 +1,181 @@
+//! End-to-end test against a running ClipSync server. Skipped unless CLIPSYNC_E2E_SERVER is set, e.g.
+//!   CLIPSYNC_E2E_SERVER=http://localhost:18080 cargo test --test e2e -- --nocapture
+//! The server must have registration enabled.
+
+use clipsync_agent::crypto;
+use clipsync_agent::sync::{self, ClipSink, Event, Params, Status};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+#[derive(Default)]
+struct Recorder(Mutex<Vec<String>>);
+impl ClipSink for Recorder {
+    fn set_text(&self, text: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+}
+
+async fn post_clip(server: &str, token: &str, key: &crypto::Key, text: &str) {
+    let res = reqwest::Client::new()
+        .post(format!("{server}/api/clips"))
+        .bearer_auth(token)
+        .json(&json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "payload": crypto::encrypt(key, text),
+            "createdAt": chrono::Utc::now().to_rfc3339(),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 201);
+}
+
+async fn wait_for<F: Fn(&Event) -> bool>(rx: &mut mpsc::UnboundedReceiver<Event>, f: F) -> Event {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let e = rx.recv().await.expect("event channel closed");
+            if f(&e) {
+                return e;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for event")
+}
+
+#[tokio::test]
+async fn receives_clips_and_catches_up_after_reconnect() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else {
+        eprintln!("CLIPSYNC_E2E_SERVER not set, skipping");
+        return;
+    };
+    let user = format!("e2e{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let pass = "e2e-password-12345";
+    let c = reqwest::Client::new();
+    let r = c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 201);
+
+    let mac_token = clipsync_agent::api::login(&server, &user, pass, "test mac").await.unwrap();
+    let phone_token = clipsync_agent::api::login(&server, &user, pass, "test phone").await.unwrap();
+    let key = crypto::generate_key();
+
+    let sink = Arc::new(Recorder::default());
+    let shared = sync::new_shared();
+    let params = Params { server_url: server.clone(), token: mac_token.clone(), key, max_clip_bytes: 1000 };
+
+    // 1) live delivery
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let h = tokio::spawn(sync::run(params.clone(), sink.clone(), tx, shared.clone(), stop_rx));
+    wait_for(&mut rx, |e| matches!(e, Event::Status(Status::Connected))).await;
+    post_clip(&server, &phone_token, &key, "Salom 🚀 live").await;
+    wait_for(&mut rx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
+    assert_eq!(sink.0.lock().unwrap().as_slice(), ["Salom 🚀 live"]);
+
+    // over the size limit: skipped with a notice, clipboard untouched
+    post_clip(&server, &phone_token, &key, &"x".repeat(1500)).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Notice(m) if m.contains("limit"))).await;
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+
+    // 2) go offline (pause), clips arrive meanwhile, resume -> newest one is applied
+    stop_tx.send(true).unwrap();
+    h.await.unwrap();
+    post_clip(&server, &phone_token, &key, "while offline 1").await;
+    post_clip(&server, &phone_token, &key, "while offline 2").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop_tx2, stop_rx2) = watch::channel(false);
+    tokio::spawn(sync::run(params.clone(), sink.clone(), tx, shared.clone(), stop_rx2));
+    wait_for(&mut rx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
+    assert_eq!(sink.0.lock().unwrap().last().unwrap(), "while offline 2");
+
+    // 3) revoked token -> AuthFailed, no retry loop
+    let devices: serde_json::Value = c.get(format!("{server}/api/devices")).bearer_auth(&phone_token).send().await.unwrap().json().await.unwrap();
+    let mac_id = devices.as_array().unwrap().iter().find(|d| d["name"] == "test mac").unwrap()["id"].as_str().unwrap().to_string();
+    c.delete(format!("{server}/api/devices/{mac_id}")).bearer_auth(&phone_token).send().await.unwrap();
+    wait_for(&mut rx, |e| matches!(e, Event::Status(Status::AuthFailed))).await;
+}
+
+/// Acceptance check for stage 2: after a clip arrives, the *real* system pasteboard holds the right text,
+/// i.e. ⌘V pastes it. Needs a macOS GUI session and CLIPSYNC_E2E_SERVER.
+#[tokio::test]
+async fn clip_lands_on_the_real_pasteboard() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else { return };
+    if std::env::var("CLIPSYNC_E2E_PASTEBOARD").is_err() {
+        eprintln!("CLIPSYNC_E2E_PASTEBOARD not set, skipping (it overwrites your clipboard)");
+        return;
+    }
+    let user = format!("pb{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let pass = "e2e-password-12345";
+    let c = reqwest::Client::new();
+    c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
+    let mac = clipsync_agent::api::login(&server, &user, pass, "mac").await.unwrap();
+    let phone = clipsync_agent::api::login(&server, &user, pass, "phone").await.unwrap();
+    let key = crypto::generate_key();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop, stop_rx) = watch::channel(false);
+    let params = Params { server_url: server.clone(), token: mac, key, max_clip_bytes: 1_000_000 };
+    tokio::spawn(sync::run(params, Arc::new(clipsync_agent::pasteboard::Pasteboard), tx, sync::new_shared(), stop_rx));
+    wait_for(&mut rx, |e| matches!(e, Event::Status(Status::Connected))).await;
+
+    let text = "Salom, ⌘V! o'g'il 日本語 🚀\nsecond line";
+    post_clip(&server, &phone, &key, text).await;
+    wait_for(&mut rx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
+
+    let out = std::process::Command::new("pbpaste").output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), text);
+}
+
+/// Mac → phone with the real pasteboard: what the user copies is sent encrypted; what this agent wrote itself
+/// (a clip that came from the phone) is not sent back. Overwrites your clipboard, hence the extra opt-in.
+#[tokio::test]
+async fn mac_copy_is_sent_and_own_writes_are_not_echoed() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else { return };
+    if std::env::var("CLIPSYNC_E2E_PASTEBOARD").is_err() {
+        return;
+    }
+    use clipsync_agent::sync::ClipSink;
+    use clipsync_agent::watch::{self as mac_watch, SystemBoard};
+
+    let user = format!("mw{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+    let pass = "e2e-password-12345";
+    let c = reqwest::Client::new();
+    c.post(format!("{server}/api/auth/register")).json(&json!({"username": user, "password": pass})).send().await.unwrap();
+    let mac = clipsync_agent::api::login(&server, &user, pass, "mac").await.unwrap();
+    let phone = clipsync_agent::api::login(&server, &user, pass, "phone").await.unwrap();
+    let key = crypto::generate_key();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let params = mac_watch::Params { server_url: server.clone(), token: mac, key, max_clip_bytes: 1_000_000 };
+    let h = tokio::spawn(mac_watch::run(Arc::new(SystemBoard), params, tx, stop_rx));
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    async fn latest(c: &reqwest::Client, server: &str, token: &str) -> Vec<serde_json::Value> {
+        c.get(format!("{server}/api/clips")).bearer_auth(token).send().await.unwrap().json().await.unwrap()
+    }
+
+    // 1) a normal copy on the Mac reaches the server, encrypted, and the phone's key decrypts it
+    let text = "Mac → phone: salom 🚀\nline 2";
+    let mut child = std::process::Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), text.as_bytes()).unwrap();
+    child.wait().unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let clips = latest(&c, &server, &phone).await;
+    assert_eq!(clips.len(), 1, "the copy should have been sent once");
+    let payload = clips[0]["payload"].as_str().unwrap();
+    assert!(!payload.contains("salom"), "server must only see ciphertext");
+    assert_eq!(crypto::decrypt(&key, payload).unwrap(), text);
+
+    // 2) a clip written by the agent itself (as if it came from the phone) is NOT sent back
+    clipsync_agent::pasteboard::Pasteboard.set_text("came from the phone").unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(latest(&c, &server, &phone).await.len(), 1, "own write must not be echoed");
+
+    stop_tx.send(true).unwrap();
+    h.await.unwrap();
+    while rx.try_recv().is_ok() {}
+}

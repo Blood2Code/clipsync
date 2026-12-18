@@ -1,0 +1,287 @@
+//! The sync loop: keeps a WebSocket to the server, decrypts incoming clips and hands them to a sink
+//! (the macOS pasteboard in the app, a recorder in tests). Reconnects with backoff.
+
+use crate::api::{self, ApiError, ClipDto};
+use crate::config::ws_url;
+use crate::crypto::{self, Key};
+use futures_util::{SinkExt, StreamExt};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::Message;
+
+/// Where decrypted text goes. The app implements this with the system pasteboard.
+pub trait ClipSink: Send + Sync {
+    fn set_text(&self, text: &str) -> Result<(), String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+    Connected,
+    Reconnecting(String),
+    /// The server rejected our token (revoked or wrong): the user has to sign in again.
+    AuthFailed,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClipItem {
+    pub id: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Status(Status),
+    /// `applied` = this clip was written to the clipboard
+    Clip { item: ClipItem, applied: bool },
+    Deleted(String),
+    Notice(String),
+}
+
+#[derive(Clone)]
+pub struct Params {
+    pub server_url: String,
+    pub token: String,
+    pub key: Key,
+    pub max_clip_bytes: usize,
+}
+
+/// Survives pause/resume and reconnects so the same clip is never applied twice.
+#[derive(Default)]
+pub struct Shared {
+    seen: VecDeque<String>,
+    connected_before: bool,
+}
+
+impl Shared {
+    fn mark(&mut self, id: &str) -> bool {
+        if self.seen.iter().any(|s| s == id) {
+            return false;
+        }
+        self.seen.push_back(id.to_string());
+        if self.seen.len() > 200 {
+            self.seen.pop_front();
+        }
+        true
+    }
+}
+
+pub type SharedState = Arc<Mutex<Shared>>;
+
+pub fn new_shared() -> SharedState {
+    Arc::new(Mutex::new(Shared::default()))
+}
+
+const HISTORY: u32 = 10;
+const PING_EVERY: Duration = Duration::from_secs(25);
+const SILENCE_LIMIT: Duration = Duration::from_secs(75);
+
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs((1u64 << attempt.min(5)).min(30))
+}
+
+struct Ctx {
+    p: Params,
+    sink: Arc<dyn ClipSink>,
+    tx: mpsc::UnboundedSender<Event>,
+    shared: SharedState,
+}
+
+impl Ctx {
+    fn emit(&self, e: Event) {
+        let _ = self.tx.send(e);
+    }
+
+    /// Decrypts a clip and writes it to the sink if `apply`. Returns false if it was already handled.
+    fn handle(&self, dto: &ClipDto, apply: bool) -> bool {
+        if !self.shared.lock().unwrap().mark(&dto.id) {
+            return false;
+        }
+        if dto.payload.len() > self.p.max_clip_bytes * 2 {
+            self.emit(Event::Notice(format!(
+                "A clip was skipped: it is larger than your limit ({} bytes). Raise it in Settings.",
+                self.p.max_clip_bytes
+            )));
+            return false;
+        }
+        let text = match crypto::decrypt(&self.p.key, &dto.payload) {
+            Ok(t) => t,
+            Err(_) => {
+                self.emit(Event::Notice("A clip could not be decrypted. Is this Mac paired with the same key?".into()));
+                return false;
+            }
+        };
+        if text.len() > self.p.max_clip_bytes {
+            self.emit(Event::Notice(format!(
+                "A clip was skipped: {} bytes is over your {} byte limit. Raise it in Settings.",
+                text.len(),
+                self.p.max_clip_bytes
+            )));
+            return false;
+        }
+        let applied = if apply {
+            match self.sink.set_text(&text) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.emit(Event::Notice(format!("Could not write to the clipboard: {e}")));
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        self.emit(Event::Clip {
+            item: ClipItem { id: dto.id.clone(), text, created_at: dto.created_at.clone() },
+            applied,
+        });
+        true
+    }
+}
+
+enum Outcome {
+    /// Connection worked for a while and then ended
+    Ended,
+    Failed(String),
+    AuthFailed,
+}
+
+/// Runs until `stop` becomes true (or the token is rejected).
+pub async fn run(p: Params, sink: Arc<dyn ClipSink>, tx: mpsc::UnboundedSender<Event>, shared: SharedState, mut stop: watch::Receiver<bool>) {
+    let ctx = Ctx { p, sink, tx, shared };
+    let mut attempt = 0u32;
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        ctx.emit(Event::Status(Status::Connecting));
+        let outcome = tokio::select! {
+            o = connect_once(&ctx, &mut attempt) => o,
+            _ = stop.changed() => return,
+        };
+        match outcome {
+            Outcome::AuthFailed => {
+                ctx.emit(Event::Status(Status::AuthFailed));
+                return;
+            }
+            Outcome::Ended => {}
+            Outcome::Failed(msg) => ctx.emit(Event::Status(Status::Reconnecting(msg))),
+        }
+        let wait = backoff(attempt);
+        attempt += 1;
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
+async fn connect_once(ctx: &Ctx, attempt: &mut u32) -> Outcome {
+    let url = ws_url(&ctx.p.server_url);
+    let (mut ws, _) = match tokio_tungstenite::connect_async(url.as_str()).await {
+        Ok(v) => v,
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    let auth = serde_json::json!({"type": "auth", "token": ctx.p.token}).to_string();
+    if ws.send(Message::text(auth)).await.is_err() {
+        return Outcome::Failed("connection lost".into());
+    }
+
+    // wait for {"type":"ready"}; the server closes the socket on a bad token
+    let ready = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(msg) = ws.next().await {
+            match msg {
+                Ok(Message::Text(t)) if t.contains("\"ready\"") => return true,
+                Ok(Message::Close(_)) | Err(_) => return false,
+                _ => {}
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+
+    if !ready {
+        // distinguish "bad token" from "server is down"
+        return match api::list_clips(&ctx.p.server_url, &ctx.p.token, 1).await {
+            Err(ApiError::Unauthorized) => Outcome::AuthFailed,
+            Err(e) => Outcome::Failed(e.to_string()),
+            Ok(_) => Outcome::Failed("server closed the connection".into()),
+        };
+    }
+
+    *attempt = 0;
+    ctx.emit(Event::Status(Status::Connected));
+
+    // Catch up: history for the menu; on a *re*connect also apply the newest unseen clip.
+    // Clips that arrive over the socket in the meantime are deduplicated by id.
+    match api::list_clips(&ctx.p.server_url, &ctx.p.token, HISTORY).await {
+        Ok(clips) => {
+            let reconnect = std::mem::replace(&mut ctx.shared.lock().unwrap().connected_before, true);
+            for (i, dto) in clips.iter().enumerate().rev() {
+                let is_newest = i == 0;
+                ctx.handle(dto, reconnect && is_newest);
+            }
+        }
+        Err(ApiError::Unauthorized) => return Outcome::AuthFailed,
+        Err(e) => ctx.emit(Event::Notice(format!("Could not load history: {e}"))),
+    }
+
+    let mut ping = tokio::time::interval(PING_EVERY);
+    ping.tick().await;
+    loop {
+        tokio::select! {
+            _ = ping.tick() => {
+                if ws.send(Message::text(r#"{"type":"ping"}"#)).await.is_err() {
+                    return Outcome::Failed("connection lost".into());
+                }
+            }
+            msg = tokio::time::timeout(SILENCE_LIMIT, ws.next()) => {
+                match msg {
+                    Err(_) => return Outcome::Failed("no data from server".into()),
+                    Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => return Outcome::Ended,
+                    Ok(Some(Ok(Message::Text(t)))) => handle_text(ctx, &t),
+                    Ok(Some(Ok(_))) => {} // protocol ping/pong are answered by the library
+                }
+            }
+        }
+    }
+}
+
+fn handle_text(ctx: &Ctx, text: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return };
+    match v["type"].as_str() {
+        Some("clip") => {
+            if let Ok(dto) = serde_json::from_value::<ClipDto>(v["clip"].clone()) {
+                ctx.handle(&dto, true);
+            }
+        }
+        Some("deleted") => {
+            if let Some(id) = v["id"].as_str() {
+                ctx.emit(Event::Deleted(id.to_string()));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        let s: Vec<u64> = (0..8).map(|a| backoff(a).as_secs()).collect();
+        assert_eq!(s, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn dedupe_ids() {
+        let mut s = Shared::default();
+        assert!(s.mark("a"));
+        assert!(!s.mark("a"));
+        assert!(s.mark("b"));
+    }
+}

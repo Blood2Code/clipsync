@@ -1,0 +1,144 @@
+//! Thin client for the ClipSync server REST API.
+
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+
+#[derive(Debug)]
+pub enum ApiError {
+    /// 401: the device token is wrong or was revoked
+    Unauthorized,
+    /// Server answered with an error message we can show to the user
+    Server(String),
+    Network(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApiError::Unauthorized => write!(f, "not signed in (token rejected)"),
+            ApiError::Server(m) => write!(f, "{m}"),
+            ApiError::Network(m) => write!(f, "network error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipDto {
+    pub id: String,
+    pub payload: String,
+    pub created_at: String,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    token: String,
+}
+
+#[derive(Deserialize)]
+struct StartResponse {
+    code: String,
+}
+
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!("clipsync-mac-agent/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+async fn check(res: reqwest::Response) -> Result<reqwest::Response, ApiError> {
+    let status = res.status();
+    if status.is_success() {
+        return Ok(res);
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        let body: serde_json::Value = res.json().await.unwrap_or_default();
+        // login answers 401 with a message; protected endpoints answer with an empty body
+        return match body.get("message").and_then(|m| m.as_str()) {
+            Some(m) => Err(ApiError::Server(m.to_string())),
+            None => Err(ApiError::Unauthorized),
+        };
+    }
+    let body: serde_json::Value = res.json().await.unwrap_or_default();
+    let msg = body
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("server returned HTTP {}", status.as_u16()));
+    Err(ApiError::Server(msg))
+}
+
+fn net(e: reqwest::Error) -> ApiError {
+    ApiError::Network(e.without_url().to_string())
+}
+
+pub async fn login(server: &str, username: &str, password: &str, device_name: &str) -> Result<String, ApiError> {
+    let res = client()
+        .post(format!("{server}/api/auth/login"))
+        .json(&json!({"username": username, "password": password, "deviceName": device_name, "kind": "mac"}))
+        .send()
+        .await
+        .map_err(net)?;
+    let body: TokenResponse = check(res).await?.json().await.map_err(net)?;
+    Ok(body.token)
+}
+
+pub async fn pair_start(server: &str, token: &str) -> Result<String, ApiError> {
+    let res = client()
+        .post(format!("{server}/api/pair/start"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(net)?;
+    let body: StartResponse = check(res).await?.json().await.map_err(net)?;
+    Ok(body.code)
+}
+
+/// Newest first.
+pub async fn list_clips(server: &str, token: &str, limit: u32) -> Result<Vec<ClipDto>, ApiError> {
+    let res = client()
+        .get(format!("{server}/api/clips?limit={limit}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(net)?;
+    check(res).await?.json().await.map_err(net)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PostOutcome {
+    Sent,
+    Duplicate,
+    Unauthorized,
+    /// Refused for good (too large, malformed): do not retry
+    Rejected(String),
+    /// Network or server trouble: retry later
+    Retry(String),
+}
+
+pub async fn post_clip(server: &str, token: &str, id: &str, payload: &str, created_at: &str) -> PostOutcome {
+    let res = match client()
+        .post(format!("{server}/api/clips"))
+        .bearer_auth(token)
+        .json(&json!({"id": id, "payload": payload, "createdAt": created_at}))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return PostOutcome::Retry(e.without_url().to_string()),
+    };
+    let status = res.status().as_u16();
+    let msg = res.json::<serde_json::Value>().await.ok().and_then(|b| b.get("message").and_then(|m| m.as_str()).map(str::to_string));
+    match status {
+        201 => PostOutcome::Sent,
+        200 => PostOutcome::Duplicate,
+        401 => PostOutcome::Unauthorized,
+        400..=499 if status != 408 && status != 429 => PostOutcome::Rejected(msg.unwrap_or_else(|| format!("server refused the clip (HTTP {status})"))),
+        _ => PostOutcome::Retry(msg.unwrap_or_else(|| format!("server error (HTTP {status})"))),
+    }
+}
