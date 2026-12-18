@@ -66,6 +66,27 @@ object Images {
         return Header(mime, o.outWidth, o.outHeight)
     }
 
+    class Pasteable(val bytes: ByteArray, val ext: String)
+
+    /**
+     * What goes on the clipboard for other apps. WebP is what travels (small), but apps like Telegram turn a pasted
+     * WebP into a sticker, so a WebP becomes a PNG here (lossless, so a screenshot stays pixel-exact). Moderate sizes only;
+     * anything bigger, or any failure, keeps the original bytes.
+     */
+    fun forClipboard(bytes: ByteArray, meta: Blob.ImageMeta): Pasteable {
+        val plain = Pasteable(bytes, when (meta.mime) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/gif" -> "gif"; else -> "webp" })
+        if (meta.mime != "image/webp" || meta.w.toLong() * meta.h > REENCODE_MAX_PIXELS) return plain
+        return try {
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return plain
+            val out = ByteArrayOutputStream()
+            val ok = bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            if (ok) Pasteable(out.toByteArray(), "png") else plain
+        } catch (e: OutOfMemoryError) {
+            plain
+        }
+    }
+
     /** What an incoming image clip announced must match what the bytes really are. */
     fun check(bytes: ByteArray, meta: Blob.ImageMeta) {
         val h = header(bytes)
