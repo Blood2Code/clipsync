@@ -1,0 +1,538 @@
+//! ClipSync menu bar agent for macOS.
+
+use clipsync_agent::api;
+use clipsync_agent::config::{self, Config};
+use clipsync_agent::crypto::{self, Key};
+use clipsync_agent::pairing;
+use clipsync_agent::pasteboard::Pasteboard;
+use clipsync_agent::watch::{self as mac_watch, SystemBoard};
+use clipsync_agent::sync::{self, ClipItem, ClipSink, Event, Params, SharedState, Status};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use tao::event::{Event as TaoEvent, StartCause};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, watch};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+const KEYCHAIN_SERVICE: &str = "ClipSync";
+const HISTORY_SHOWN: usize = 10;
+const LAUNCH_AGENT_LABEL: &str = "com.clipsync.agent";
+
+// ---------------------------------------------------------------- secrets (macOS Keychain)
+
+fn entry(name: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, name).ok()
+}
+
+fn load_token() -> Option<String> {
+    entry("device-token")?.get_password().ok()
+}
+
+fn load_key() -> Option<Key> {
+    entry("encryption-key")?.get_secret().ok()?.try_into().ok()
+}
+
+fn store_credentials(token: &str, key: &Key) -> Result<(), String> {
+    entry("device-token").ok_or("keychain unavailable")?.set_password(token).map_err(|e| e.to_string())?;
+    entry("encryption-key").ok_or("keychain unavailable")?.set_secret(key).map_err(|e| e.to_string())
+}
+
+fn clear_credentials() {
+    for n in ["device-token", "encryption-key"] {
+        if let Some(e) = entry(n) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- macOS helpers
+
+/// Native text prompt. Values are passed as argv so quotes in them can never break the script.
+fn prompt(message: &str, default: &str, hidden: bool) -> Option<String> {
+    let hidden = if hidden { "with hidden answer" } else { "" };
+    let out = Command::new("osascript")
+        .args([
+            "-e", "on run argv",
+            "-e", &format!("text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) {hidden} with title \"ClipSync\" buttons {{\"Cancel\", \"OK\"}} default button \"OK\")"),
+            "-e", "end run",
+            message, default,
+        ])
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
+}
+
+fn notify(message: &str) {
+    let _ = Command::new("osascript")
+        .args(["-e", "on run argv", "-e", "display notification (item 1 of argv) with title \"ClipSync\"", "-e", "end run", message])
+        .status();
+}
+
+fn open(target: &str) {
+    let _ = Command::new("open").arg(target).status();
+}
+
+fn launch_agent_path() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/LaunchAgents").join(format!("{LAUNCH_AGENT_LABEL}.plist"))
+}
+
+fn set_autostart(on: bool) -> Result<(), String> {
+    let path = launch_agent_path();
+    if !on {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{LAUNCH_AGENT_LABEL}</string>\n<key>ProgramArguments</key><array><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n",
+        xml(&exe.to_string_lossy())
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(path, plist).map_err(|e| e.to_string())
+}
+
+fn make_icon() -> Icon {
+    // 36x36 clipboard glyph, black on transparent (used as a template image so macOS tints it)
+    const N: u32 = 36;
+    let mut px = vec![0u8; (N * N * 4) as usize];
+    let mut set = |x: u32, y: u32| {
+        let i = ((y * N + x) * 4) as usize;
+        px[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+    };
+    for y in 6..32 {
+        for x in 8..28 {
+            let border = x < 10 || x >= 26 || y < 8 || y >= 30;
+            let lines = (14..=22).contains(&x) && matches!(y, 16 | 17 | 21 | 22 | 26 | 27) || (11..=24).contains(&x) && matches!(y, 16 | 17 | 21 | 22 | 26 | 27);
+            let clip = (13..23).contains(&x) && y < 12;
+            if border || lines || clip {
+                set(x, y);
+            }
+        }
+    }
+    for y in 3..9 {
+        for x in 14..22 {
+            set(x, y);
+        }
+    }
+    Icon::from_rgba(px, N, N).expect("icon")
+}
+
+// ---------------------------------------------------------------- app
+
+enum UserEvent {
+    Menu(MenuEvent),
+    Sync(Event),
+    LoggedIn { token: String, key: Key, server_url: String, username: String },
+    Info(String),
+    ServerUrl(String),
+    MaxClip(usize),
+    KeyImported(Key),
+}
+
+struct App {
+    rt: Runtime,
+    proxy: EventLoopProxy<UserEvent>,
+    cfg: Config,
+    token: Option<String>,
+    key: Option<Key>,
+    status: Status,
+    history: VecDeque<ClipItem>,
+    shared: SharedState,
+    stop: Option<watch::Sender<bool>>,
+    watch_stop: Option<watch::Sender<bool>>,
+    tray: Option<TrayIcon>,
+    qr_dir: Option<PathBuf>,
+}
+
+impl App {
+    fn signed_in(&self) -> bool {
+        self.token.is_some() && self.key.is_some()
+    }
+
+    fn start_sync(&mut self) {
+        self.stop_sync();
+        if self.cfg.paused || !self.signed_in() || self.cfg.server_url.is_empty() {
+            return;
+        }
+        let params = Params {
+            server_url: self.cfg.server_url.clone(),
+            token: self.token.clone().unwrap(),
+            key: self.key.unwrap(),
+            max_clip_bytes: self.cfg.max_clip_bytes,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let proxy = self.proxy.clone();
+        self.rt.spawn(async move {
+            while let Some(e) = rx.recv().await {
+                if proxy.send_event(UserEvent::Sync(e)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
+        self.stop = Some(stop_tx);
+        self.status = Status::Connecting;
+        self.start_watch();
+    }
+
+    /// Mac → phone: only while the user has turned it on, and never while paused or signed out.
+    fn start_watch(&mut self) {
+        self.stop_watch();
+        if !self.cfg.send_mac_clipboard || self.cfg.paused || !self.signed_in() || self.cfg.server_url.is_empty() {
+            return;
+        }
+        let params = mac_watch::Params {
+            server_url: self.cfg.server_url.clone(),
+            token: self.token.clone().unwrap(),
+            key: self.key.unwrap(),
+            max_clip_bytes: self.cfg.max_clip_bytes,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let proxy = self.proxy.clone();
+        self.rt.spawn(async move {
+            while let Some(e) = rx.recv().await {
+                if proxy.send_event(UserEvent::Sync(e)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.rt.spawn(mac_watch::run(Arc::new(SystemBoard), params, tx, stop_rx));
+        self.watch_stop = Some(stop_tx);
+    }
+
+    fn stop_watch(&mut self) {
+        if let Some(s) = self.watch_stop.take() {
+            let _ = s.send(true);
+        }
+    }
+
+    fn stop_sync(&mut self) {
+        self.stop_watch();
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(true);
+        }
+    }
+
+    fn status_line(&self) -> String {
+        if !self.signed_in() {
+            return "○ Not signed in".into();
+        }
+        if self.cfg.paused {
+            return "⏸ Paused".into();
+        }
+        match &self.status {
+            Status::Connecting => "◌ Connecting…".into(),
+            Status::Connected => format!("● Connected as {}", self.cfg.username),
+            Status::Reconnecting(why) => format!("◌ Reconnecting… ({})", why.chars().take(40).collect::<String>()),
+            Status::AuthFailed => "⚠ Signed out by server, sign in again".into(),
+        }
+    }
+
+    fn build_menu(&self) -> Menu {
+        let menu = Menu::new();
+        let item = |id: &str, text: &str, enabled: bool| MenuItem::with_id(id, text, enabled, None);
+        let _ = menu.append(&item("status", &self.status_line(), false));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+
+        if self.signed_in() {
+            let _ = menu.append(&CheckMenuItem::with_id("pause", "Pause", true, self.cfg.paused, None));
+            let recent = Submenu::new("Recent clips", true);
+            if self.history.is_empty() {
+                let _ = recent.append(&item("none", "(nothing yet)", false));
+            }
+            for (i, c) in self.history.iter().take(HISTORY_SHOWN).enumerate() {
+                let mut line: String = c.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(48).collect();
+                if line.is_empty() {
+                    line = "(blank)".into();
+                }
+                let _ = recent.append(&item(&format!("clip:{i}"), &line, true));
+            }
+            let _ = menu.append(&recent);
+            let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Send my Mac clipboard to phone", true, self.cfg.send_mac_clipboard, None));
+            let _ = menu.append(&item("web", "Open web", true));
+            let _ = menu.append(&item("qr", "Pair phone (show QR)…", true));
+        } else {
+            let _ = menu.append(&item("login", "Sign in…", true));
+        }
+
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let settings = Submenu::new("Settings", true);
+        let _ = settings.append(&item("server", &format!("Server: {}", if self.cfg.server_url.is_empty() { "not set" } else { &self.cfg.server_url }), true));
+        let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
+        let _ = settings.append(&item("setkey", "Set encryption key… (from the web page)", true));
+        let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
+        if self.signed_in() {
+            let _ = settings.append(&PredefinedMenuItem::separator());
+            let _ = settings.append(&item("signout", "Sign out (removes key from Keychain)", true));
+        }
+        let _ = menu.append(&settings);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item("quit", "Quit ClipSync", true));
+        menu
+    }
+
+    fn refresh(&self) {
+        if let Some(t) = &self.tray {
+            t.set_menu(Some(Box::new(self.build_menu())));
+            t.set_tooltip(Some(self.status_line())).ok();
+        }
+    }
+
+    fn save_cfg(&self) {
+        if let Err(e) = self.cfg.save() {
+            notify(&format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn login_flow(&self) {
+        let proxy = self.proxy.clone();
+        let handle = self.rt.handle().clone();
+        let (server, user) = (self.cfg.server_url.clone(), self.cfg.username.clone());
+        std::thread::spawn(move || {
+            let info = |m: &str| { let _ = proxy.send_event(UserEvent::Info(m.to_string())); };
+            let Some(url) = prompt("Server URL (https://…)", &server, false) else { return };
+            let url = match config::normalize_server_url(&url) { Ok(u) => u, Err(e) => return info(&e) };
+            let Some(username) = prompt("Username", &user, false) else { return };
+            let Some(password) = prompt("Password", "", true) else { return };
+            let device = format!("Mac ({})", std::env::var("USER").unwrap_or_default());
+            match handle.block_on(api::login(&url, username.trim(), &password, &device)) {
+                Ok(token) => {
+                    // keep an existing key (the phone may already be paired with it)
+                    let key = load_key().unwrap_or_else(crypto::generate_key);
+                    match store_credentials(&token, &key) {
+                        Ok(()) => { let _ = proxy.send_event(UserEvent::LoggedIn { token, key, server_url: url, username: username.trim().to_string() }); }
+                        Err(e) => info(&format!("Could not save to Keychain: {e}")),
+                    }
+                }
+                Err(e) => info(&format!("Sign-in failed: {e}")),
+            }
+        });
+    }
+
+    fn show_qr(&mut self) {
+        let (Some(token), Some(key)) = (self.token.clone(), self.key) else { return };
+        let server = self.cfg.server_url.clone();
+        let proxy = self.proxy.clone();
+        let handle = self.rt.handle().clone();
+        let dir = std::env::temp_dir().join(format!("clipsync-qr-{}", uuid::Uuid::new_v4()));
+        self.qr_dir = Some(dir.clone());
+        std::thread::spawn(move || {
+            let result = (|| -> Result<PathBuf, String> {
+                let code = handle.block_on(api::pair_start(&server, &token)).map_err(|e| e.to_string())?;
+                let uri = pairing::pair_uri(&server, &code, &key);
+                let qr = qrcode::QrCode::new(uri.as_bytes()).map_err(|e| e.to_string())?;
+                let img = qr.render::<image::Luma<u8>>().min_dimensions(420, 420).quiet_zone(true).build();
+                create_private_dir(&dir)?;
+                let path = dir.join("pair.png");
+                img.save(&path).map_err(|e| e.to_string())?;
+                Ok(path)
+            })();
+            match result {
+                Ok(path) => {
+                    open(&path.to_string_lossy());
+                    // the QR holds the encryption key: it must not linger on disk. The code itself expires in 5 minutes.
+                    std::thread::sleep(std::time::Duration::from_secs(300));
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+                Err(e) => { let _ = proxy.send_event(UserEvent::Info(format!("Could not create QR: {e}"))); }
+            }
+        });
+    }
+
+    fn cleanup(&self) {
+        if let Some(d) = &self.qr_dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    fn on_menu(&mut self, id: &str, cf: &mut ControlFlow) {
+        match id {
+            "quit" => { self.stop_sync(); self.cleanup(); *cf = ControlFlow::Exit; }
+            "login" => self.login_flow(),
+            "pause" => {
+                self.cfg.paused = !self.cfg.paused;
+                self.save_cfg();
+                if self.cfg.paused { self.stop_sync(); } else { self.start_sync(); }
+            }
+            "sendmac" => {
+                self.cfg.send_mac_clipboard = !self.cfg.send_mac_clipboard;
+                self.save_cfg();
+                self.start_watch();
+            }
+            "web" => {
+                if let Some(k) = &self.key { open(&pairing::web_url(&self.cfg.server_url, k)); }
+            }
+            "qr" => self.show_qr(),
+            "server" => {
+                let proxy = self.proxy.clone();
+                let current = self.cfg.server_url.clone();
+                std::thread::spawn(move || {
+                    let Some(v) = prompt("Server URL (https://…). You will need to sign in again.", &current, false) else { return };
+                    match config::normalize_server_url(&v) {
+                        Ok(u) => { let _ = proxy.send_event(UserEvent::ServerUrl(u)); }
+                        Err(e) => { let _ = proxy.send_event(UserEvent::Info(e)); }
+                    }
+                });
+            }
+            "maxsize" => {
+                let proxy = self.proxy.clone();
+                let current = (self.cfg.max_clip_bytes / 1024).to_string();
+                std::thread::spawn(move || {
+                    let Some(v) = prompt("Maximum clip size in KB (the server may have a lower limit)", &current, false) else { return };
+                    match v.trim().parse::<usize>() {
+                        Ok(kb) if kb >= 1 => { let _ = proxy.send_event(UserEvent::MaxClip(kb * 1024)); }
+                        _ => { let _ = proxy.send_event(UserEvent::Info("Enter a whole number of KB, e.g. 1024".into())); }
+                    }
+                });
+            }
+            "setkey" => {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let Some(v) = prompt("Paste the encryption key (base64url, 43 characters). It replaces this Mac's key, so old clips in the history can no longer be read.", "", true) else { return };
+                    match crypto::key_from_b64url(&v) {
+                        Ok(k) => match entry("encryption-key").ok_or("keychain unavailable".to_string()).and_then(|e| e.set_secret(&k).map_err(|e| e.to_string())) {
+                            Ok(()) => { let _ = proxy.send_event(UserEvent::KeyImported(k)); }
+                            Err(e) => { let _ = proxy.send_event(UserEvent::Info(format!("Could not save to Keychain: {e}"))); }
+                        },
+                        Err(e) => { let _ = proxy.send_event(UserEvent::Info(e.to_string())); }
+                    }
+                });
+            }
+            "autostart" => {
+                let want = !self.cfg.autostart;
+                match set_autostart(want) {
+                    Ok(()) => { self.cfg.autostart = want; self.save_cfg(); }
+                    Err(e) => notify(&format!("Could not change launch at login: {e}")),
+                }
+            }
+            "signout" => {
+                self.stop_sync();
+                clear_credentials();
+                self.token = None;
+                self.key = None;
+                self.history.clear();
+                self.shared = sync::new_shared();
+            }
+            other => {
+                if let Some(i) = other.strip_prefix("clip:").and_then(|n| n.parse::<usize>().ok()) {
+                    if let Some(c) = self.history.get(i) {
+                        if let Err(e) = Pasteboard.set_text(&c.text) { notify(&format!("Could not copy: {e}")); }
+                    }
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    fn on_event(&mut self, ev: UserEvent, cf: &mut ControlFlow) {
+        match ev {
+            UserEvent::Menu(e) => { let id = e.id.0.clone(); self.on_menu(&id, cf); return; }
+            UserEvent::Sync(Event::Status(s)) => {
+                if s == Status::AuthFailed { notify("This Mac was signed out by the server. Sign in again from the menu."); }
+                self.status = s;
+            }
+            UserEvent::Sync(Event::Clip { item, .. }) => {
+                if !self.history.iter().any(|c| c.id == item.id) {
+                    self.history.push_front(item);
+                    self.history.truncate(HISTORY_SHOWN);
+                }
+            }
+            UserEvent::Sync(Event::Deleted(id)) => self.history.retain(|c| c.id != id),
+            UserEvent::Sync(Event::Notice(m)) | UserEvent::Info(m) => notify(&m),
+            UserEvent::LoggedIn { token, key, server_url, username } => {
+                self.token = Some(token);
+                self.key = Some(key);
+                self.cfg.server_url = server_url;
+                self.cfg.username = username;
+                if !self.cfg.autostart_initialized {
+                    self.cfg.autostart_initialized = true;
+                    if let Err(e) = set_autostart(self.cfg.autostart) { notify(&format!("Could not enable launch at login: {e}")); }
+                }
+                self.save_cfg();
+                self.shared = sync::new_shared();
+                self.start_sync();
+            }
+            UserEvent::ServerUrl(u) => {
+                if u != self.cfg.server_url {
+                    self.stop_sync();
+                    clear_credentials();
+                    self.token = None;
+                    self.key = None;
+                    self.history.clear();
+                    self.cfg.server_url = u;
+                    self.save_cfg();
+                    self.login_flow();
+                }
+            }
+            UserEvent::KeyImported(k) => {
+                self.key = Some(k);
+                self.history.clear();
+                self.shared = sync::new_shared();
+                notify("Encryption key saved.");
+                self.start_sync();
+            }
+            UserEvent::MaxClip(n) => { self.cfg.max_clip_bytes = n; self.save_cfg(); self.start_sync(); }
+        }
+        self.refresh();
+    }
+}
+
+fn create_private_dir(dir: &PathBuf) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| e.to_string())
+}
+
+fn main() {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().expect("tokio runtime");
+    let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    event_loop.set_activation_policy(ActivationPolicy::Accessory); // menu bar only, no Dock icon
+    let proxy = event_loop.create_proxy();
+
+    let menu_proxy = proxy.clone();
+    MenuEvent::set_event_handler(Some(Arc::new(move |e| { let _ = menu_proxy.send_event(UserEvent::Menu(e)); })));
+
+    let mut app = App {
+        rt,
+        proxy,
+        cfg: Config::load(),
+        token: load_token(),
+        key: load_key(),
+        status: Status::Connecting,
+        history: VecDeque::new(),
+        shared: sync::new_shared(),
+        stop: None,
+        watch_stop: None,
+        tray: None,
+        qr_dir: None,
+    };
+
+    event_loop.run(move |event, _, cf| {
+        *cf = ControlFlow::Wait;
+        match event {
+            TaoEvent::NewEvents(StartCause::Init) => {
+                app.tray = TrayIconBuilder::new()
+                    .with_icon_templated(make_icon())
+                    .with_menu(Box::new(app.build_menu()))
+                    .with_tooltip("ClipSync")
+                    .build()
+                    .map_err(|e| eprintln!("tray error: {e}"))
+                    .ok();
+                if app.signed_in() { app.start_sync(); } else { app.login_flow(); }
+                app.refresh();
+            }
+            TaoEvent::UserEvent(ev) => app.on_event(ev, cf),
+            _ => {}
+        }
+    });
+}

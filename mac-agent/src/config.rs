@@ -1,0 +1,130 @@
+//! Non-secret settings, stored as JSON in ~/Library/Application Support/ClipSync/config.json.
+//! The device token and the encryption key live in the macOS Keychain, never here.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const DEFAULT_MAX_CLIP_BYTES: usize = 1_048_576;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub server_url: String,
+    pub username: String,
+    pub max_clip_bytes: usize,
+    pub paused: bool,
+    pub autostart: bool,
+    pub autostart_initialized: bool,
+    /// Mac → phone: send what you copy on this Mac to your other devices. Off until the user enables it.
+    pub send_mac_clipboard: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            server_url: String::new(),
+            username: String::new(),
+            max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
+            paused: false,
+            autostart: true,
+            autostart_initialized: false,
+            send_mac_clipboard: false,
+        }
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("CLIPSYNC_HOME") {
+        return PathBuf::from(p);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Library/Application Support/ClipSync")
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        data_dir().join("config.json")
+    }
+
+    pub fn load() -> Config {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self).unwrap())
+    }
+}
+
+/// Accepts https:// anywhere and http:// only for loopback (local testing). Returns the URL without trailing slash.
+pub fn normalize_server_url(input: &str) -> Result<String, String> {
+    let s = input.trim().trim_end_matches('/');
+    let (scheme, rest) = s
+        .split_once("://")
+        .ok_or("URL must start with https:// (or http://localhost for local tests)")?;
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err("URL has no host".into());
+    }
+    match scheme {
+        "https" => {}
+        "http" if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => {}
+        "http" => return Err("plain http is only allowed for localhost; use https://".into()),
+        _ => return Err("URL must start with https://".into()),
+    }
+    Ok(s.to_string())
+}
+
+/// http(s)://host -> ws(s)://host/ws
+pub fn ws_url(server_url: &str) -> String {
+    let base = server_url.trim_end_matches('/');
+    let swapped = if let Some(r) = base.strip_prefix("https://") {
+        format!("wss://{r}")
+    } else if let Some(r) = base.strip_prefix("http://") {
+        format!("ws://{r}")
+    } else {
+        base.to_string()
+    };
+    format!("{swapped}/ws")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_rules() {
+        assert_eq!(normalize_server_url(" https://clip.example.com/ ").unwrap(), "https://clip.example.com");
+        assert_eq!(normalize_server_url("http://localhost:8080").unwrap(), "http://localhost:8080");
+        assert!(normalize_server_url("http://clip.example.com").is_err());
+        assert!(normalize_server_url("clip.example.com").is_err());
+        assert!(normalize_server_url("ftp://x").is_err());
+        assert!(normalize_server_url("https://").is_err());
+    }
+
+    #[test]
+    fn websocket_url() {
+        assert_eq!(ws_url("https://a.b"), "wss://a.b/ws");
+        assert_eq!(ws_url("http://localhost:8080/"), "ws://localhost:8080/ws");
+    }
+
+    #[test]
+    fn config_roundtrip_and_defaults() {
+        let dir = std::env::temp_dir().join(format!("clipsync-test-{}", uuid::Uuid::new_v4()));
+        std::env::set_var("CLIPSYNC_HOME", &dir);
+        assert_eq!(Config::load(), Config::default());
+        let c = Config { server_url: "https://x".into(), max_clip_bytes: 5, ..Config::default() };
+        c.save().unwrap();
+        assert_eq!(Config::load(), c);
+        // unknown / missing fields fall back to defaults
+        std::fs::write(Config::path(), r#"{"server_url":"https://y"}"#).unwrap();
+        assert_eq!(Config::load().max_clip_bytes, DEFAULT_MAX_CLIP_BYTES);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
