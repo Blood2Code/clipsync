@@ -136,6 +136,74 @@
     {
       "input": "name.EXE.",
       "expected": "name.EXE.download"
+    },
+    {
+      "input": "invoice‮fdp.exe",
+      "expected": "invoice_fdp.exe.download"
+    },
+    {
+      "input": "a​b.txt",
+      "expected": "a_b.txt"
+    },
+    {
+      "input": "‮gpj.exe",
+      "expected": "_gpj.exe.download"
+    },
+    {
+      "input": "xy.txt",
+      "expected": "x_y.txt"
+    },
+    {
+      "input": "name ",
+      "expected": "name"
+    },
+    {
+      "input": " 　hidden.txt",
+      "expected": "hidden.txt"
+    },
+    {
+      "input": "bom﻿.sh",
+      "expected": "bom_.sh.download"
+    },
+    {
+      "input": "doc.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "expected": "doc.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe.download"
+    },
+    {
+      "input": "con                                                                                                                                  x",
+      "expected": "_con"
+    },
+    {
+      "input": "nul                                                                                                                                  .txt",
+      "expected": "_nul                                                                                                                 .txt"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sh",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sh.download"
+    },
+    {
+      "input": "tool.py",
+      "expected": "tool.py.download"
+    },
+    {
+      "input": "setup.MSI",
+      "expected": "setup.MSI.download"
+    },
+    {
+      "input": "photo.iso",
+      "expected": "photo.iso.download"
+    },
+    {
+      "input": "macro.docm",
+      "expected": "macro.docm.download"
+    },
+    {
+      "input": "readme.md",
+      "expected": "readme.md"
     }
   ]
 }

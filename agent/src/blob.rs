@@ -104,10 +104,113 @@ pub fn parse_image_meta(text: &str) -> Option<ImageMeta> {
     (id_ok && mime_ok && m.size <= 10 * 1024 * 1024).then_some(m)
 }
 
+// ---- files: same blob, announced by "clipsync:file:v1:{json}" ----
+
+pub const FILE_PREFIX: &str = "clipsync:file:v1:";
+pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMeta {
+    pub blob: String,
+    /// As the sender called it: untrusted. Always pass through [`safe_name`] before using it as a file name.
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+pub fn encode_file_meta(m: &FileMeta) -> String {
+    format!("{FILE_PREFIX}{}", serde_json::to_string(m).expect("serializable"))
+}
+
+pub fn parse_file_meta(text: &str) -> Option<FileMeta> {
+    let m: FileMeta = serde_json::from_str(text.strip_prefix(FILE_PREFIX)?).ok()?;
+    let id_ok = m.blob.len() == 36 && m.blob.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    (id_ok && m.name.chars().count() <= 1000 && m.mime.len() <= 200 && m.size <= MAX_FILE_BYTES).then_some(m)
+}
+
+const RUNNABLE: &[&str] = &[
+    "exe", "bat", "cmd", "com", "scr", "msi", "msp", "mst", "ps1", "ps1xml", "psm1", "psd1", "vbs", "vbe", "js", "jse", "jar", "app", "command",
+    "sh", "bash", "zsh", "csh", "desktop", "lnk", "url", "scf", "pif", "msc", "wsh", "ws", "wsf", "wsc", "hta", "cpl", "dll", "sys", "inf", "reg",
+    "chm", "dmg", "pkg", "mpkg", "apk", "ipa", "deb", "rpm", "iso", "img", "vhd", "vhdx", "xll", "xlam", "docm", "xlsm", "pptm", "terminal",
+    "workflow", "webloc", "fileloc", "mobileconfig", "appimage", "run", "action", "gadget", "scpt", "scptd", "applescript", "py", "pyw",
+];
+
+/// Unicode "Cf" code points plus line/paragraph separators, spelled out so no Unicode database is needed.
+const FORMAT: [(u32, u32); 18] = [
+    (0xad, 0xad), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x8e2, 0x8e2), (0x180e, 0x180e), (0x200b, 0x200f),
+    (0x2028, 0x202e), (0x2060, 0x2064), (0x2066, 0x206f), (0xfeff, 0xfeff), (0xfff9, 0xfffb), (0x110bd, 0x110bd), (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a), (0xe0001, 0xe0001), (0xe0020, 0xe007f),
+];
+const TRIM: [(u32, u32); 8] = [(0x20, 0x20), (0x2e, 0x2e), (0xa0, 0xa0), (0x1680, 0x1680), (0x2000, 0x200a), (0x202f, 0x202f), (0x205f, 0x205f), (0x3000, 0x3000)];
+
+fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
+    let cp = c as u32;
+    ranges.iter().any(|&(lo, hi)| cp >= lo && cp <= hi)
+}
+
+/// A received file name made safe to save under. Defined by tests/vectors/filename.json (scripts/gen-filename-vectors.mjs).
+pub fn safe_name(input: &str) -> String {
+    let mut s: String = input
+        .chars()
+        .map(|c| {
+            let cp = c as u32;
+            if "\\/:*?\"<>|".contains(c) || cp < 0x20 || (0x7f..=0x9f).contains(&cp) || in_ranges(c, &FORMAT) { '_' } else { c }
+        })
+        .collect();
+    if s.len() > 120 {
+        let dot = s.rfind('.').filter(|&d| d > 0 && s.len() - d <= 16);
+        let (stem, ext) = match dot {
+            Some(d) => (s[..d].to_string(), s[d..].to_string()),
+            None => (s.clone(), String::new()),
+        };
+        let mut stem: Vec<char> = stem.chars().collect();
+        while !stem.is_empty() && stem.iter().map(|c| c.len_utf8()).sum::<usize>() + ext.len() > 120 {
+            stem.pop();
+        }
+        s = stem.into_iter().collect::<String>() + &ext;
+    }
+    let s_trim = s.trim_matches(|c| in_ranges(c, &TRIM));
+    let mut s = s_trim.to_string();
+    let base = s.split('.').next().unwrap_or("").trim_end_matches(|c| in_ranges(c, &TRIM)).to_ascii_lowercase();
+    let device = matches!(base.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((base.starts_with("com") || base.starts_with("lpt")) && base.len() == 4 && matches!(base.as_bytes()[3], b'1'..=b'9'));
+    if device {
+        s.insert(0, '_');
+    }
+    if s.is_empty() {
+        s = "file".into();
+    }
+    if let Some(d) = s.rfind('.') {
+        let ext = s[d + 1..].to_ascii_lowercase();
+        if d > 0 && !ext.is_empty() && RUNNABLE.contains(&ext.as_str()) {
+            s.push_str(".download");
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sha2::Digest;
+
+    #[test]
+    fn safe_name_reproduces_the_shared_vectors() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../tests/vectors/filename.json")).unwrap();
+        for c in v["vectors"].as_array().unwrap() {
+            let input = c["input"].as_str().unwrap();
+            assert_eq!(safe_name(input), c["expected"].as_str().unwrap(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn file_meta_round_trip_and_validation() {
+        let m = FileMeta { blob: "123e4567-e89b-12d3-a456-426614174000".into(), name: "a.pdf".into(), mime: "application/pdf".into(), size: 1234 };
+        assert_eq!(parse_file_meta(&encode_file_meta(&m)), Some(m.clone()));
+        assert_eq!(parse_file_meta("hello"), None);
+        assert_eq!(parse_file_meta(&encode_file_meta(&FileMeta { size: 26 * 1024 * 1024, ..m.clone() })), None);
+        assert_eq!(parse_file_meta(&encode_file_meta(&FileMeta { blob: "../x".into(), ..m })), None);
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap()).collect()

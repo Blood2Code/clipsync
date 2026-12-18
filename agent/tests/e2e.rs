@@ -224,7 +224,7 @@ impl clipsync_agent::watch::Board for ImageBoard {
         if n < 3 { 1 } else { 2 }
     }
     fn snapshot(&self) -> clipsync_agent::watch::Snapshot {
-        clipsync_agent::watch::Snapshot { types: vec!["public.png".into()], text: None, has_image: true }
+        clipsync_agent::watch::Snapshot { types: vec!["public.png".into()], text: None, has_image: true, files: vec![] }
     }
     fn read_image(&self) -> Option<image::RgbaImage> {
         Some(self.0.clone())
@@ -281,4 +281,73 @@ async fn an_image_copied_on_one_mac_arrives_pixel_for_pixel_on_another() {
     rstop_tx.send(true).unwrap();
     h.await.unwrap();
     rh.await.unwrap();
+}
+
+struct FileBoard(Vec<std::path::PathBuf>);
+impl clipsync_agent::watch::Board for FileBoard {
+    fn change_count(&self) -> i64 {
+        static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3 { 1 } else { 2 }
+    }
+    fn snapshot(&self) -> clipsync_agent::watch::Snapshot {
+        // like a file manager: the names as text, plus the files themselves
+        clipsync_agent::watch::Snapshot { types: vec![], text: Some("report.pdf".into()), has_image: false, files: self.0.clone() }
+    }
+}
+
+#[derive(Default)]
+struct FileRecorder(Mutex<Vec<std::path::PathBuf>>);
+impl ClipSink for FileRecorder {
+    fn set_text(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_files(&self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        self.0.lock().unwrap().extend_from_slice(paths);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_copied_file_is_saved_safely_on_the_other_device() {
+    let Ok(server) = std::env::var("CLIPSYNC_E2E_SERVER") else { return };
+    let home = std::env::temp_dir().join(format!("clipsync-e2e-home-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("HOME", &home); // received files go to $HOME/Downloads/ClipSync
+    let (a, b) = account(&server, "file").await;
+
+    // a file with a hostile name, bigger than one encryption chunk
+    let src = home.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let sent = src.join("run me.exe");
+    let content: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(&sent, &content).unwrap();
+
+    let sink = Arc::new(FileRecorder::default());
+    let (rtx, mut rrx) = mpsc::unbounded_channel();
+    let (rstop_tx, rstop_rx) = watch::channel(false);
+    let rparams = Params { server_url: server.clone(), token: b.token.clone(), key: b.group_key, account_key: b.account_key, max_clip_bytes: 1_000_000 };
+    let rh = tokio::spawn(sync::run(rparams, sink.clone(), rtx, sync::new_shared(), rstop_rx));
+    wait_for(&mut rrx, |e| matches!(e, Event::Status(Status::Connected))).await;
+    wait_for(&mut rrx, |e| matches!(e, Event::Group(_))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let (tx, mut srx) = mpsc::unbounded_channel();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000 };
+    let h = tokio::spawn(clipsync_agent::watch::run(Arc::new(FileBoard(vec![sent.clone(), src.clone()])), params, tx, stop_rx));
+
+    wait_for(&mut rrx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
+    let saved = sink.0.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].file_name().unwrap(), "run me.exe.download", "runnable files lose their power");
+    assert!(saved[0].starts_with(home.join("Downloads/ClipSync")));
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), content);
+    // the folder was refused with a notice, not sent
+    wait_for(&mut srx, |e| matches!(e, Event::Notice(m) if m.contains("folders"))).await;
+
+    stop_tx.send(true).unwrap();
+    rstop_tx.send(true).unwrap();
+    h.await.unwrap();
+    rh.await.unwrap();
+    let _ = std::fs::remove_dir_all(&home);
 }

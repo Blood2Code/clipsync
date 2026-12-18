@@ -128,24 +128,41 @@ export function parseFileMeta(text: string): FileMeta | null {
   }
 }
 
-const RUNNABLE = new Set(['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'ps1', 'vbs', 'vbe', 'js', 'jse', 'jar', 'app', 'command', 'sh',
-  'desktop', 'lnk', 'dmg', 'pkg', 'apk', 'reg', 'hta', 'cpl', 'dll', 'wsf', 'appimage', 'run']);
+const RUNNABLE = new Set(['exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'msp', 'mst', 'ps1', 'ps1xml', 'psm1', 'psd1', 'vbs', 'vbe', 'js', 'jse',
+  'jar', 'app', 'command', 'sh', 'bash', 'zsh', 'csh', 'desktop', 'lnk', 'url', 'scf', 'pif', 'msc', 'wsh', 'ws', 'wsf', 'wsc', 'hta', 'cpl',
+  'dll', 'sys', 'inf', 'reg', 'chm', 'dmg', 'pkg', 'mpkg', 'apk', 'ipa', 'deb', 'rpm', 'iso', 'img', 'vhd', 'vhdx', 'xll', 'xlam', 'docm',
+  'xlsm', 'pptm', 'terminal', 'workflow', 'webloc', 'fileloc', 'mobileconfig', 'appimage', 'run', 'action', 'gadget', 'scpt', 'scptd',
+  'applescript', 'py', 'pyw']);
 const DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+// Unicode "Cf" code points plus line/paragraph separators, spelled out so no client needs a Unicode database
+const FORMAT: [number, number][] = [[0xad, 0xad], [0x600, 0x605], [0x61c, 0x61c], [0x6dd, 0x6dd], [0x70f, 0x70f], [0x8e2, 0x8e2], [0x180e, 0x180e],
+  [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2064], [0x2066, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0x110bd, 0x110bd],
+  [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0001, 0xe0001], [0xe0020, 0xe007f]];
+const TRIM: [number, number][] = [[0x20, 0x20], [0x2e, 0x2e], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000]];
+const inRanges = (cp: number, ranges: [number, number][]) => ranges.some(([lo, hi]) => cp >= lo && cp <= hi);
 
 /** A received file name made safe to save under. Defined by tests/vectors/filename.json (see scripts/gen-filename-vectors.mjs). */
 export function safeName(input: string): string {
   const enc = new TextEncoder();
-  let s = [...input].map((c) => (/[\\/:*?"<>|]/.test(c) || c.codePointAt(0)! < 0x20 || c.codePointAt(0) === 0x7f ? '_' : c)).join('');
-  s = s.replace(/^[ .]+/, '').replace(/[ .]+$/, '');
-  if (DEVICE.test(s.split('.')[0])) s = '_' + s;
-  if (s === '') s = 'file';
+  let s = [...input].map((c) => {
+    const cp = c.codePointAt(0)!;
+    return /[\\/:*?"<>|]/.test(c) || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || inRanges(cp, FORMAT) ? '_' : c;
+  }).join('');
   if (enc.encode(s).length > 120) {
     const dot = s.lastIndexOf('.');
-    const ext = dot > 0 ? s.slice(dot) : '';
-    const base = [...(dot > 0 ? s.slice(0, dot) : s)];
+    const ext = dot > 0 && enc.encode(s.slice(dot)).length <= 16 ? s.slice(dot) : '';
+    const base = [...(ext ? s.slice(0, dot) : s)];
     while (base.length && enc.encode(base.join('') + ext).length > 120) base.pop();
     s = base.join('') + ext;
   }
+  const chars = [...s];
+  while (chars.length && inRanges(chars[0].codePointAt(0)!, TRIM)) chars.shift();
+  while (chars.length && inRanges(chars[chars.length - 1].codePointAt(0)!, TRIM)) chars.pop();
+  s = chars.join('');
+  const base0 = [...s.split('.')[0]];
+  while (base0.length && inRanges(base0[base0.length - 1].codePointAt(0)!, TRIM)) base0.pop();
+  if (DEVICE.test(base0.join(''))) s = '_' + s;
+  if (s === '') s = 'file';
   const dot = s.lastIndexOf('.');
   if (dot > 0 && RUNNABLE.has(s.slice(dot + 1).toLowerCase())) s += '.download';
   return s;

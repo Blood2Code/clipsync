@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
+const MAX_FILES_PER_COPY: usize = 5;
 pub const POLL_EVERY: Duration = Duration::from_millis(400);
 /// The server's default limit for one encrypted payload (base64 text).
 pub const SERVER_PAYLOAD_LIMIT: usize = 1_048_576;
@@ -35,6 +36,8 @@ pub struct Snapshot {
     pub text: Option<String>,
     /// the pasteboard holds a PNG or TIFF image
     pub has_image: bool,
+    /// Files copied in the file manager (the clipboard then usually also holds their names as text: the files win)
+    pub files: Vec<std::path::PathBuf>,
 }
 
 pub trait Board: Send + Sync {
@@ -54,6 +57,8 @@ pub enum Decision {
     NotText,
     /// Only an image is on the pasteboard
     SendImage,
+    /// Files were copied in the file manager
+    SendFiles,
     Empty,
     TooLarge,
 }
@@ -65,6 +70,9 @@ pub fn decide(change_count: i64, own_change: i64, snap: &Snapshot, max_clip_byte
     }
     if snap.types.iter().any(|t| PRIVATE_TYPES.contains(&t.as_str())) {
         return Decision::Private;
+    }
+    if !snap.files.is_empty() {
+        return Decision::SendFiles;
     }
     match snap.text.as_deref() {
         None if snap.has_image => Decision::SendImage,
@@ -130,6 +138,19 @@ pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Eve
                     }
                 }
             }
+            Decision::SendFiles => {
+                if !still_same(board.as_ref(), cc) {
+                    continue;
+                }
+                for path in snap.files.iter().take(MAX_FILES_PER_COPY) {
+                    if send_file(&p, path, &tx, &mut stop).await == Sent::AuthFailed {
+                        return;
+                    }
+                }
+                if snap.files.len() > MAX_FILES_PER_COPY {
+                    let _ = tx.send(Event::Notice(format!("Only the first {MAX_FILES_PER_COPY} copied files were sent.")));
+                }
+            }
             Decision::TooLarge => {
                 let _ = tx.send(Event::Notice(format!(
                     "The copied text is over your {} KB limit and was not sent to the phone.",
@@ -166,17 +187,30 @@ async fn send_image(p: &Params, img: image::RgbaImage, tx: &mpsc::UnboundedSende
         }
         Err(_) => return Sent::Ok,
     };
+    upload_and_announce(p, &meta.blob, blob, &crate::blob::encode_image_meta(&meta), "image", tx, stop).await
+}
+
+/// Upload the sealed bytes as one raw blob (retrying on network trouble), then announce it with a small encrypted clip.
+async fn upload_and_announce(
+    p: &Params,
+    blob_id: &str,
+    blob: Vec<u8>,
+    announcement: &str,
+    what: &str,
+    tx: &mpsc::UnboundedSender<Event>,
+    stop: &mut watch::Receiver<bool>,
+) -> Sent {
     for attempt in 0..4u32 {
-        match api::put_blob(&p.server_url, &p.token, &meta.blob, blob.clone()).await {
+        match api::put_blob(&p.server_url, &p.token, blob_id, blob.clone()).await {
             PostOutcome::Sent | PostOutcome::Duplicate => break,
             PostOutcome::Unauthorized => return Sent::AuthFailed,
             PostOutcome::Rejected(m) => {
-                let _ = tx.send(Event::Notice(format!("The copied image was not sent: {m}")));
+                let _ = tx.send(Event::Notice(format!("The copied {what} was not sent: {m}")));
                 return Sent::Ok;
             }
             PostOutcome::Retry(m) => {
                 if attempt == 3 {
-                    let _ = tx.send(Event::Notice(format!("Could not send the image: {m}")));
+                    let _ = tx.send(Event::Notice(format!("Could not send the {what}: {m}")));
                     return Sent::Ok;
                 }
                 tokio::select! {
@@ -186,7 +220,47 @@ async fn send_image(p: &Params, img: image::RgbaImage, tx: &mpsc::UnboundedSende
             }
         }
     }
-    send(p, &crate::blob::encode_image_meta(&meta), tx, stop).await
+    send(p, announcement, tx, stop).await
+}
+
+/// A copied file: read it (at most 25 MB), encrypt, upload. Directories and unreadable files are skipped with a notice.
+async fn send_file(p: &Params, path: &std::path::Path, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let skip = |why: &str| {
+        let _ = tx.send(Event::Notice(format!("\"{name}\" was not sent: {why}")));
+        Sent::Ok
+    };
+    let meta_fs = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => return skip(&e.to_string()),
+    };
+    if !meta_fs.is_file() {
+        return skip("folders cannot be sent (compress it to a .zip first)");
+    }
+    if meta_fs.len() > crate::blob::MAX_FILE_BYTES {
+        return skip("files over 25 MB cannot be sent");
+    }
+    let key = p.key;
+    let path = path.to_path_buf();
+    let name_for_meta = name.clone();
+    let prepared = tokio::task::spawn_blocking(move || -> Result<(crate::blob::FileMeta, Vec<u8>), String> {
+        // read at most the limit + 1 byte: a file that grows while it is read cannot blow the limit
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).map_err(|e| e.to_string())?.take(crate::blob::MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > crate::blob::MAX_FILE_BYTES {
+            return Err("files over 25 MB cannot be sent".into());
+        }
+        let meta = crate::blob::FileMeta { blob: uuid::Uuid::new_v4().to_string(), name: name_for_meta, mime: "application/octet-stream".into(), size: bytes.len() as u64 };
+        let sealed = crate::blob::seal(&key, &meta.blob, &bytes);
+        Ok((meta, sealed))
+    })
+    .await;
+    match prepared {
+        Ok(Ok((meta, sealed))) => upload_and_announce(p, &meta.blob.clone(), sealed, &crate::blob::encode_file_meta(&meta), "file", tx, stop).await,
+        Ok(Err(e)) => skip(&e),
+        Err(_) => Sent::Ok,
+    }
 }
 
 async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
@@ -225,7 +299,7 @@ mod tests {
     use super::*;
 
     fn snap(types: &[&str], text: Option<&str>) -> Snapshot {
-        Snapshot { types: types.iter().map(|s| s.to_string()).collect(), text: text.map(str::to_string), has_image: types.iter().any(|t| *t == "public.png") }
+        Snapshot { types: types.iter().map(|s| s.to_string()).collect(), text: text.map(str::to_string), has_image: types.iter().any(|t| *t == "public.png"), files: Vec::new() }
     }
 
     #[test]

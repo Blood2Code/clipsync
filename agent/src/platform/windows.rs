@@ -75,7 +75,7 @@ impl Board for SystemBoard {
         }
         let text = if available(CF_UNICODETEXT) { arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) } else { None };
         let has_image = available(CF_DIB) || available(CF_DIBV5) || available(CF_BITMAP);
-        Snapshot { types, text, has_image }
+        Snapshot { types, text, has_image, files: super::read_clipboard_files() }
     }
 
     fn read_image(&self) -> Option<image::RgbaImage> {
