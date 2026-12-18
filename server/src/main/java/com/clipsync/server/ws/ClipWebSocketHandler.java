@@ -19,7 +19,8 @@ import tools.jackson.databind.json.JsonMapper;
  * Protocol (JSON text frames):
  *   client -> {"type":"auth","token":"..."}   must be the first frame, within 5 seconds
  *   server -> {"type":"ready"}
- *   server -> {"type":"clip","clip":{...}} | {"type":"deleted","id":"..."}
+ *   server -> {"type":"clip","clip":{...}} | {"type":"deleted","id":"..."}   (only clips of the device's own group)
+ *   server -> {"type":"group_changed","groupId":"..."}   the device was moved: fetch /api/me for the new key
  *   client -> {"type":"ping"}  server -> {"type":"pong"}   (plus protocol-level pings from the server)
  * The token travels in a frame rather than the URL so it never lands in access logs.
  */
@@ -69,7 +70,7 @@ public class ClipWebSocketHandler extends TextWebSocketHandler {
             }
             session.getAttributes().put(ATTR_AUTH, p.get());
             cancelTimer(session);
-            hub.register(p.get().userId(), p.get().deviceId(), session);
+            hub.register(p.get().deviceId(), p.get().groupId(), session);
             devices.touch(p.get().deviceId());
             hub.sendTo(session, Map.of("type", "ready"));
             return;

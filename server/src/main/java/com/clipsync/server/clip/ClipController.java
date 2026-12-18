@@ -30,7 +30,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/clips")
 public class ClipController {
 
-    public record CreateClipRequest(@NotNull UUID id, @NotBlank String payload, @NotNull OffsetDateTime createdAt) {}
+    /** {@code groupId} is optional: the group whose key encrypted the payload. A client that moved groups while
+     *  it still held the old key gets 409 instead of posting a clip nobody can decrypt. */
+    public record CreateClipRequest(@NotNull UUID id, @NotBlank String payload, @NotNull OffsetDateTime createdAt, UUID groupId) {}
 
     /** AES-GCM overhead: 12-byte nonce + 16-byte tag. */
     private static final int MIN_DECODED = 12 + 16;
@@ -53,11 +55,15 @@ public class ClipController {
             throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "payload_too_large",
                     "clip is too large (limit " + props.maxPayloadBytes() + " bytes)");
         }
+        if (req.groupId() != null && !req.groupId().equals(me.groupId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "wrong_group",
+                    "this device is in another group now; fetch /api/me for the current key");
+        }
         validatePayload(req.payload());
-        boolean created = clips.insert(me.userId(), me.deviceId(), req.id(), req.payload(), req.createdAt());
+        boolean created = clips.insert(me.userId(), me.groupId(), me.deviceId(), req.id(), req.payload(), req.createdAt());
         if (created) {
-            clips.trim(me.userId(), props.historyLimit());
-            hub.publishClip(me.userId(), me.deviceId(),
+            clips.trim(me.groupId(), props.historyLimit());
+            hub.publishClip(me.groupId(), me.deviceId(),
                     new ClipRepository.Clip(req.id(), req.payload(), req.createdAt(), me.deviceId()));
         }
         return ResponseEntity.status(created ? HttpStatus.CREATED : HttpStatus.OK)
@@ -68,16 +74,16 @@ public class ClipController {
     public List<ClipRepository.Clip> list(@AuthenticationPrincipal DevicePrincipal me,
                                           @RequestParam(defaultValue = "50") int limit) {
         int capped = Math.max(1, Math.min(limit, props.historyLimit()));
-        return clips.list(me.userId(), capped);
+        return clips.list(me.groupId(), capped);
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@AuthenticationPrincipal DevicePrincipal me, @PathVariable UUID id) {
-        if (!clips.delete(me.userId(), id)) {
+        if (!clips.delete(me.groupId(), id)) {
             throw new ApiException(HttpStatus.NOT_FOUND, "not_found", "clip not found");
         }
-        hub.publishDeleted(me.userId(), id);
+        hub.publishDeleted(me.groupId(), id);
     }
 
     /** The server cannot read clips, but it can refuse anything that is not shaped like nonce||ciphertext||tag. */

@@ -12,5 +12,7 @@ public record AppProperties(
         @DefaultValue("24h") Duration retention,
         @DefaultValue("5m") Duration pairCodeTtl,
         @DefaultValue("10") int authAttemptsPerWindow,
-        @DefaultValue("15m") Duration authWindow) {
+        @DefaultValue("15m") Duration authWindow,
+        /** Makes the salt returned for unknown usernames stable, so it does not reveal which users exist. Random per process if unset. */
+        @DefaultValue("") String saltPepper) {
 }

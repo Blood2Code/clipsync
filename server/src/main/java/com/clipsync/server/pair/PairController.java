@@ -24,8 +24,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Pairing: a logged-in device (the Mac) asks for a one-time code, shows it in a QR together with the
- * encryption key, and the phone swaps the code for its own device token. The key never reaches the server.
+ * Pairing: a logged-in device asks for a one-time code, shows it in a QR together with the account key, and the
+ * new device swaps the code for its own device token. It joins the group of the device that started pairing.
+ * The account key never reaches the server.
  */
 @RestController
 @RequestMapping("/api/pair")
@@ -36,9 +37,9 @@ public class PairController {
     public record ClaimRequest(
             @NotBlank @Size(max = 100) String code,
             @NotBlank @Size(max = 100) String deviceName,
-            @NotBlank @Pattern(regexp = "mac|android|web|other") String kind) {}
+            @NotBlank @Pattern(regexp = "mac|android|web|windows|linux|other") String kind) {}
 
-    public record ClaimResponse(String token, UUID deviceId) {}
+    public record ClaimResponse(String token, UUID deviceId, UUID groupId) {}
 
     private final JdbcClient jdbc;
     private final DeviceRepository devices;
@@ -56,8 +57,8 @@ public class PairController {
     public StartResponse start(@AuthenticationPrincipal DevicePrincipal me) {
         String code = Tokens.generate();
         OffsetDateTime expires = OffsetDateTime.now().plus(props.pairCodeTtl());
-        jdbc.sql("INSERT INTO pair_codes (code_hash, user_id, expires_at) VALUES (:h, :uid, :exp)")
-                .param("h", Tokens.hash(code)).param("uid", me.userId()).param("exp", expires).update();
+        jdbc.sql("INSERT INTO pair_codes (code_hash, user_id, group_id, expires_at) VALUES (:h, :uid, :gid, :exp)")
+                .param("h", Tokens.hash(code)).param("uid", me.userId()).param("gid", me.groupId()).param("exp", expires).update();
         return new StartResponse(code, expires);
     }
 
@@ -67,15 +68,17 @@ public class PairController {
         limiter.check("claim:" + http.getRemoteAddr());
         String hash = Tokens.hash(req.code());
         // Atomic one-time use: whoever deletes the row owns the code.
-        Optional<UUID> userId = jdbc.sql("SELECT user_id FROM pair_codes WHERE code_hash = :h AND expires_at > :now")
+        record Owner(UUID userId, UUID groupId) {}
+        Optional<Owner> owner = jdbc.sql("SELECT user_id, group_id FROM pair_codes WHERE code_hash = :h AND expires_at > :now")
                 .param("h", hash).param("now", OffsetDateTime.now())
-                .query(UUID.class).optional();
+                .query((rs, n) -> new Owner(rs.getObject("user_id", UUID.class), rs.getObject("group_id", UUID.class)))
+                .optional();
         int deleted = jdbc.sql("DELETE FROM pair_codes WHERE code_hash = :h").param("h", hash).update();
-        if (userId.isEmpty() || deleted != 1) {
+        if (owner.isEmpty() || owner.get().groupId() == null || deleted != 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_code", "pairing code is invalid or expired");
         }
         String token = Tokens.generate();
-        UUID deviceId = devices.create(userId.get(), req.deviceName(), req.kind(), Tokens.hash(token));
-        return new ClaimResponse(token, deviceId);
+        UUID deviceId = devices.create(owner.get().userId(), owner.get().groupId(), req.deviceName(), req.kind(), Tokens.hash(token));
+        return new ClaimResponse(token, deviceId, owner.get().groupId());
     }
 }
