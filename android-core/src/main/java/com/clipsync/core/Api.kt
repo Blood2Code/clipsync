@@ -128,18 +128,36 @@ object Api {
     }
 
     /** Downloads ciphertext into [into]. @throws ApiException ("unauthorized" on 401, a readable message otherwise) */
-    fun getBlob(server: String, token: String, id: String, into: java.io.File) {
+    fun getBlob(server: String, token: String, id: String, into: java.io.File, maxBytes: Long) {
         val c = URL("$server/api/blobs/$id").openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
             c.readTimeout = 120_000
             c.setRequestProperty("Authorization", "Bearer $token")
             when (val status = c.responseCode) {
-                200 -> c.inputStream.use { input -> into.outputStream().use { input.copyTo(it, 64 * 1024) } }
+                200 -> {
+                    if (c.contentLengthLong > maxBytes) throw ApiException("The image is larger than allowed")
+                    c.inputStream.use { input ->
+                        into.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxBytes) throw ApiException("The image is larger than allowed")
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
                 401 -> throw ApiException("unauthorized")
                 404 -> throw ApiException("The image expired and was removed from the server")
                 else -> throw ApiException("Server answered HTTP $status")
             }
+        } catch (e: ApiException) {
+            into.delete()
+            throw e
         } catch (e: IOException) {
             into.delete()
             throw ApiException("Cannot download the image: ${e.message ?: "network error"}")

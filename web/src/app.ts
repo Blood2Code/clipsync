@@ -133,7 +133,7 @@ async function addClip(clip: ClipDto, prepend: boolean): Promise<void> {
       if (full) return full;
       const res = await api('GET', `/api/blobs/${image.blob}`);
       if (!res.ok) throw new Error(res.status === 404 ? 'The image expired and was removed from the server' : await errorText(res));
-      const bytes = await openBlob(groupKeyBytes!, new Uint8Array(await res.arrayBuffer()));
+      const bytes = await openBlob(groupKeyBytes!, image.blob, new Uint8Array(await res.arrayBuffer()));
       full = new Blob([bytes], { type: image.mime });
       return full;
     };
@@ -191,8 +191,8 @@ async function sendImage(file: Blob): Promise<void> {
   try {
     bar.hidden = false; bar.removeAttribute('value'); // indeterminate: prepare + encrypt
     const prepared = await prepareImage(file);
-    const blob = await sealBlob(groupKeyBytes, prepared.bytes);
     const meta: ImageMeta = { blob: crypto.randomUUID(), ...prepared.meta };
+    const blob = await sealBlob(groupKeyBytes, meta.blob, prepared.bytes);
     await upload(`/api/blobs/${meta.blob}`, blob, (f) => { bar.value = f; });
     const payload = await encrypt(groupKey, encodeImageMeta(meta));
     const res = await api('POST', '/api/clips', { id: crypto.randomUUID(), payload, createdAt: new Date().toISOString(), groupId: me.group.id });

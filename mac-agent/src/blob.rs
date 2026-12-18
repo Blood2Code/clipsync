@@ -1,11 +1,12 @@
 //! Encrypted blob format "CSB1" (images now, files later). Defined byte for byte in scripts/gen-blob-vectors.mjs:
 //!   blob  = "CSB1" || salt(16) || chunk_0 || ... || chunk_n
 //!   key   = HKDF-SHA256(group key, salt, "clipsync/v2/blob")
-//!   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, up to 64 KiB) -> ciphertext || tag
+//!   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, aad = blob id as lowercase text, up to 64 KiB) -> ciphertext || tag
+//! The blob id as AAD binds the ciphertext to the clip that announces it: a server cannot swap in another image.
 //! The final flag makes a cut-off or reordered blob fail authentication instead of decoding to a shorter image.
 
 use crate::crypto::Key;
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use rand::RngExt;
@@ -33,13 +34,14 @@ fn nonce(index: u64, last: bool) -> [u8; 12] {
     n
 }
 
-pub fn seal(group_key: &Key, plain: &[u8]) -> Vec<u8> {
+pub fn seal(group_key: &Key, blob_id: &str, plain: &[u8]) -> Vec<u8> {
     let mut salt = [0u8; SALT_LEN];
     rand::rng().fill(&mut salt);
-    seal_with_salt(group_key, plain, &salt)
+    seal_with_salt(group_key, blob_id, plain, &salt)
 }
 
-pub fn seal_with_salt(group_key: &Key, plain: &[u8], salt: &[u8; SALT_LEN]) -> Vec<u8> {
+pub fn seal_with_salt(group_key: &Key, blob_id: &str, plain: &[u8], salt: &[u8; SALT_LEN]) -> Vec<u8> {
+    let aad = blob_id.to_ascii_lowercase();
     let cipher = blob_cipher(group_key, salt);
     let count = plain.len().div_ceil(CHUNK).max(1);
     let mut out = Vec::with_capacity(HEADER + plain.len() + count * TAG);
@@ -48,12 +50,13 @@ pub fn seal_with_salt(group_key: &Key, plain: &[u8], salt: &[u8; SALT_LEN]) -> V
     for i in 0..count {
         let part = &plain[(i * CHUNK).min(plain.len())..((i + 1) * CHUNK).min(plain.len())];
         let n = nonce(i as u64, i == count - 1);
-        out.extend_from_slice(&cipher.encrypt(&Nonce::try_from(&n[..]).expect("12 bytes"), part).expect("in-memory AES-GCM"));
+        out.extend_from_slice(&cipher.encrypt(&Nonce::try_from(&n[..]).expect("12 bytes"), Payload { msg: part, aad: aad.as_bytes() }).expect("in-memory AES-GCM"));
     }
     out
 }
 
-pub fn open(group_key: &Key, blob: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub fn open(group_key: &Key, blob_id: &str, blob: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let aad = blob_id.to_ascii_lowercase();
     if blob.len() < HEADER + TAG || &blob[..4] != MAGIC {
         return Err("not an encrypted blob");
     }
@@ -66,7 +69,7 @@ pub fn open(group_key: &Key, blob: &[u8]) -> Result<Vec<u8>, &'static str> {
         let part = &body[i * full..((i + 1) * full).min(body.len())];
         let n = nonce(i as u64, i == count - 1);
         let plain = cipher
-            .decrypt(&Nonce::try_from(&n[..]).expect("12 bytes"), part)
+            .decrypt(&Nonce::try_from(&n[..]).expect("12 bytes"), Payload { msg: part, aad: aad.as_bytes() })
             .map_err(|_| "image is damaged or the key is wrong")?;
         out.extend_from_slice(&plain);
     }
@@ -98,7 +101,7 @@ pub fn parse_image_meta(text: &str) -> Option<ImageMeta> {
     let m: ImageMeta = serde_json::from_str(text.strip_prefix(IMAGE_PREFIX)?).ok()?;
     let id_ok = m.blob.len() == 36 && m.blob.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     let mime_ok = matches!(m.mime.as_str(), "image/webp" | "image/jpeg" | "image/png" | "image/gif");
-    (id_ok && mime_ok).then_some(m)
+    (id_ok && mime_ok && m.size <= 10 * 1024 * 1024).then_some(m)
 }
 
 #[cfg(test)]
@@ -124,28 +127,31 @@ mod tests {
         let v = vectors();
         let key: Key = hex(v["groupKeyHex"].as_str().unwrap()).try_into().unwrap();
         let salt: [u8; 16] = hex(v["saltHex"].as_str().unwrap()).try_into().unwrap();
+        let id = v["blobId"].as_str().unwrap();
         for c in v["vectors"].as_array().unwrap() {
             let name = c["name"].as_str().unwrap();
             let plain = pattern(c["plaintextLength"].as_u64().unwrap() as usize);
-            let blob = seal_with_salt(&key, &plain, &salt);
+            let blob = seal_with_salt(&key, id, &plain, &salt);
             assert_eq!(blob.len() as u64, c["blobLength"].as_u64().unwrap(), "{name}");
             assert_eq!(hex_of(&Sha256::digest(&blob)), c["blobSha256"].as_str().unwrap(), "{name}");
-            assert_eq!(open(&key, &blob).unwrap(), plain, "{name}");
+            assert_eq!(open(&key, id, &blob).unwrap(), plain, "{name}");
         }
     }
 
     #[test]
     fn rejects_truncation_tampering_and_wrong_key() {
         let key = [9u8; 32];
-        let blob = seal(&key, &pattern(150_000));
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let blob = seal(&key, id, &pattern(150_000));
         let full = CHUNK + TAG;
-        assert!(open(&key, &blob[..blob.len() - full]).is_err(), "last chunk cut off");
-        assert!(open(&key, &blob[..HEADER + full]).is_err(), "only the first chunk");
+        assert!(open(&key, id, &blob[..blob.len() - full]).is_err(), "last chunk cut off");
+        assert!(open(&key, id, &blob[..HEADER + full]).is_err(), "only the first chunk");
         let mut flipped = blob.clone();
         flipped[100] ^= 1;
-        assert!(open(&key, &flipped).is_err());
-        assert!(open(&[1u8; 32], &blob).is_err());
-        assert!(open(&key, &[0u8; 40]).is_err());
+        assert!(open(&key, id, &flipped).is_err());
+        assert!(open(&[1u8; 32], id, &blob).is_err());
+        assert!(open(&key, id, &[0u8; 40]).is_err());
+        assert!(open(&key, "00000000-0000-0000-0000-000000000000", &blob).is_err(), "announced under another id");
     }
 
     #[test]

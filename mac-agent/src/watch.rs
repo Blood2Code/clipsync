@@ -161,7 +161,7 @@ async fn send_image(p: &Params, img: image::RgbaImage, tx: &mpsc::UnboundedSende
     let prepared = tokio::task::spawn_blocking(move || {
         crate::image::prepare(&img).map(|mut pr| {
             pr.meta.blob = uuid::Uuid::new_v4().to_string();
-            let blob = crate::blob::seal(&key, &pr.bytes);
+            let blob = crate::blob::seal(&key, &pr.meta.blob, &pr.bytes);
             (pr.meta, blob)
         })
     })

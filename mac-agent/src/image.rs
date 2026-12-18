@@ -64,7 +64,7 @@ pub fn prepare(img: &RgbaImage) -> Result<Prepared, String> {
 
 /// Hard limits for what we are willing to decode, whatever another device (or a tampered server) announces.
 const MAX_SIDE: u32 = 16_384;
-const MAX_PIXELS: u64 = 100_000_000;
+const MAX_PIXELS: u64 = 64_000_000; // x4 bytes of RGBA = 256 MB at most
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 
 /// Decodes what an image clip announced. The format comes from the validated `mime` (not from sniffing the bytes), the
@@ -86,11 +86,12 @@ pub fn decode(bytes: &[u8], mime: &str, w: u32, h: u32) -> Result<RgbaImage, Str
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
-    let img = reader.decode().map_err(|e| format!("could not read the image: {e}"))?.to_rgba8();
-    if img.dimensions() != (w, h) {
+    // the real dimensions are read from the header first: a tiny file that claims a huge canvas never gets decoded
+    let decoder = reader.into_decoder().map_err(|e| format!("could not read the image: {e}"))?;
+    if image::ImageDecoder::dimensions(&decoder) != (w, h) {
         return Err("the image does not match its description".into());
     }
-    Ok(img)
+    Ok(image::DynamicImage::from_decoder(decoder).map_err(|e| format!("could not read the image: {e}"))?.to_rgba8())
 }
 
 #[cfg(test)]

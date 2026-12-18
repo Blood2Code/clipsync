@@ -1,7 +1,7 @@
 // Encrypted blob format "CSB1" (images now, files later). See scripts/gen-blob-vectors.mjs for the exact definition:
 //   blob  = "CSB1" || salt(16) || chunk_0 || ... || chunk_n
 //   key   = HKDF-SHA256(group key, salt, "clipsync/v2/blob")
-//   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, up to 64 KiB) -> ciphertext || tag
+//   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, aad = blob id as lowercase text, up to 64 KiB) -> ciphertext || tag
 // Chunks keep memory flat and let a client stream; the final flag makes truncation fail authentication.
 
 const MAGIC = [0x43, 0x53, 0x42, 0x31]; // "CSB1"
@@ -9,6 +9,11 @@ const SALT_LEN = 16;
 const HEADER = MAGIC.length + SALT_LEN;
 export const CHUNK = 65536;
 const TAG = 16;
+
+/** The blob id binds the ciphertext to the clip that announces it, so a server cannot swap in another image. */
+function aad(blobId: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(blobId.toLowerCase());
+}
 
 async function blobKey(groupKey: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey('raw', groupKey, 'HKDF', false, ['deriveKey']);
@@ -24,11 +29,11 @@ function nonce(index: number, final: boolean): Uint8Array<ArrayBuffer> {
   return n;
 }
 
-export async function sealBlob(groupKey: Uint8Array<ArrayBuffer>, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
-  return sealBlobWithSalt(groupKey, plain, crypto.getRandomValues(new Uint8Array(SALT_LEN)));
+export async function sealBlob(groupKey: Uint8Array<ArrayBuffer>, blobId: string, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return sealBlobWithSalt(groupKey, blobId, plain, crypto.getRandomValues(new Uint8Array(SALT_LEN)));
 }
 
-export async function sealBlobWithSalt(groupKey: Uint8Array<ArrayBuffer>, plain: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+export async function sealBlobWithSalt(groupKey: Uint8Array<ArrayBuffer>, blobId: string, plain: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const key = await blobKey(groupKey, salt);
   const count = Math.max(1, Math.ceil(plain.length / CHUNK));
   const out = new Uint8Array(HEADER + plain.length + count * TAG);
@@ -37,14 +42,14 @@ export async function sealBlobWithSalt(groupKey: Uint8Array<ArrayBuffer>, plain:
   let pos = HEADER;
   for (let i = 0; i < count; i++) {
     const ct = new Uint8Array(await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv: nonce(i, i === count - 1) }, key, plain.subarray(i * CHUNK, (i + 1) * CHUNK)));
+      { name: 'AES-GCM', iv: nonce(i, i === count - 1), additionalData: aad(blobId) }, key, plain.subarray(i * CHUNK, (i + 1) * CHUNK)));
     out.set(ct, pos);
     pos += ct.length;
   }
   return out;
 }
 
-export async function openBlob(groupKey: Uint8Array<ArrayBuffer>, blob: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+export async function openBlob(groupKey: Uint8Array<ArrayBuffer>, blobId: string, blob: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   if (blob.length < HEADER + TAG || MAGIC.some((b, i) => blob[i] !== b)) throw new Error('not an encrypted blob');
   const key = await blobKey(groupKey, blob.slice(MAGIC.length, HEADER));
   const body = blob.length - HEADER;
@@ -55,7 +60,7 @@ export async function openBlob(groupKey: Uint8Array<ArrayBuffer>, blob: Uint8Arr
   for (let i = 0; i < count; i++) {
     const start = HEADER + i * full;
     const slice = blob.subarray(start, Math.min(start + full, blob.length));
-    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(i, i === count - 1) }, key, slice));
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(i, i === count - 1), additionalData: aad(blobId) }, key, slice));
     parts.push(plain);
     total += plain.length;
   }
@@ -88,7 +93,7 @@ export function parseImageMeta(text: string): ImageMeta | null {
   if (!text.startsWith(IMAGE_PREFIX)) return null;
   try {
     const m = JSON.parse(text.slice(IMAGE_PREFIX.length));
-    const ok = typeof m.blob === 'string' && /^[0-9a-f-]{36}$/i.test(m.blob) && typeof m.mime === 'string'
+    const ok = typeof m.blob === 'string' && /^[0-9a-f-]{36}$/i.test(m.blob) && m.size >= 0 && m.size <= 10 * 1024 * 1024 && typeof m.mime === 'string'
       && /^image\/(webp|jpeg|png|gif)$/.test(m.mime) && Number.isInteger(m.w) && Number.isInteger(m.h) && Number.isInteger(m.size);
     return ok ? m as ImageMeta : null;
   } catch {

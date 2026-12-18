@@ -10,7 +10,8 @@ import javax.crypto.spec.SecretKeySpec
  * Encrypted blob format "CSB1" (images now, files later), defined byte for byte in scripts/gen-blob-vectors.mjs:
  *   blob  = "CSB1" || salt(16) || chunk_0 || ... || chunk_n
  *   key   = HKDF-SHA256(group key, salt, "clipsync/v2/blob")
- *   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, up to 64 KiB) -> ciphertext || tag
+ *   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, aad = blob id as lowercase text, up to 64 KiB) -> ciphertext || tag
+ * The blob id as AAD binds the ciphertext to the clip that announces it: a server cannot swap in another image.
  * The final flag makes a cut-off or reordered blob fail authentication instead of decoding to a shorter image.
  */
 object Blob {
@@ -31,10 +32,17 @@ object Blob {
         return n
     }
 
-    fun seal(groupKey: ByteArray, plain: ByteArray): ByteArray =
-        seal(groupKey, plain, ByteArray(SALT_LEN).also(SecureRandom()::nextBytes))
+    const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
 
-    internal fun seal(groupKey: ByteArray, plain: ByteArray, salt: ByteArray): ByteArray {
+    /** Largest ciphertext for an image of [size] bytes: header plus one tag per 64 KiB chunk. */
+    fun maxBlobBytes(size: Long): Long = size + HEADER + (size / CHUNK + 1) * TAG
+
+    private fun aad(blobId: String) = blobId.lowercase().toByteArray(Charsets.US_ASCII)
+
+    fun seal(groupKey: ByteArray, blobId: String, plain: ByteArray): ByteArray =
+        seal(groupKey, blobId, plain, ByteArray(SALT_LEN).also(SecureRandom()::nextBytes))
+
+    internal fun seal(groupKey: ByteArray, blobId: String, plain: ByteArray, salt: ByteArray): ByteArray {
         val k = key(groupKey, salt)
         val count = maxOf(1, (plain.size + CHUNK - 1) / CHUNK)
         val out = java.io.ByteArrayOutputStream(HEADER + plain.size + count * TAG)
@@ -43,6 +51,7 @@ object Blob {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         for (i in 0 until count) {
             cipher.init(Cipher.ENCRYPT_MODE, k, GCMParameterSpec(TAG * 8, nonce(i.toLong(), i == count - 1)))
+            cipher.updateAAD(aad(blobId))
             val from = minOf(i * CHUNK, plain.size)
             val to = minOf((i + 1) * CHUNK, plain.size)
             out.write(cipher.doFinal(plain, from, to - from))
@@ -50,7 +59,7 @@ object Blob {
         return out.toByteArray()
     }
 
-    fun open(groupKey: ByteArray, blob: ByteArray): ByteArray {
+    fun open(groupKey: ByteArray, blobId: String, blob: ByteArray): ByteArray {
         if (blob.size < HEADER + TAG || !blob.copyOfRange(0, 4).contentEquals(MAGIC)) throw BlobException("not an encrypted blob")
         val k = key(groupKey, blob.copyOfRange(4, HEADER))
         val body = blob.size - HEADER
@@ -61,6 +70,7 @@ object Blob {
         try {
             for (i in 0 until count) {
                 cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(TAG * 8, nonce(i.toLong(), i == count - 1)))
+                cipher.updateAAD(aad(blobId))
                 val from = HEADER + i * full
                 out.write(cipher.doFinal(blob, from, minOf(full, blob.size - from)))
             }
@@ -87,8 +97,9 @@ object Blob {
             val j = JSONObject(text.substring(IMAGE_PREFIX.length))
             val blob = j.getString("blob")
             val mime = j.getString("mime")
-            if (!Regex("[0-9a-fA-F-]{36}").matches(blob) || mime !in setOf("image/webp", "image/jpeg", "image/png", "image/gif")) return null
-            ImageMeta(blob, mime, j.getInt("w"), j.getInt("h"), j.getLong("size"), j.optString("thumb").ifEmpty { null }, j.optString("thumbMime").ifEmpty { null })
+            val size = j.getLong("size")
+            if (!Regex("[0-9a-fA-F-]{36}").matches(blob) || mime !in setOf("image/webp", "image/jpeg", "image/png", "image/gif") || size !in 0..MAX_IMAGE_BYTES) return null
+            ImageMeta(blob, mime, j.getInt("w"), j.getInt("h"), size, j.optString("thumb").ifEmpty { null }, j.optString("thumbMime").ifEmpty { null })
         } catch (e: Exception) {
             null
         }
