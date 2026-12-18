@@ -1,0 +1,55 @@
+name: Desktop agent
+
+on:
+  push:
+    branches: [main]
+    paths: ['agent/**', 'tests/vectors/**', '.github/workflows/agent.yml']
+    tags: ['agent-v*']
+  pull_request:
+    paths: ['agent/**', 'tests/vectors/**', '.github/workflows/agent.yml']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macos-arm64, bin: clipsync-agent }
+          - { os: windows-latest, name: windows-x64, bin: clipsync-agent.exe }
+          - { os: ubuntu-latest, name: linux-x64, bin: clipsync-agent }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies (tray icon, clipboard)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev xclip
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: agent }
+      - name: Unit tests
+        run: cargo test --lib
+      - name: Release build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clipsync-agent-${{ matrix.name }}
+          path: agent/target/release/${{ matrix.bin }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/agent-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist }
+      - name: Pack
+        run: |
+          cd dist
+          for d in clipsync-agent-*; do (cd "$d" && chmod +x * && tar czf "../$d.tar.gz" *); done
+      - uses: softprops/action-gh-release@v2
+        with: { files: dist/*.tar.gz }
