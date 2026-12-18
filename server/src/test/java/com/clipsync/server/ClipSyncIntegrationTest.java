@@ -27,21 +27,49 @@ class ClipSyncIntegrationTest extends ApiTestSupport {
     void registerLoginAndDuplicateUsername() throws Exception {
         String u = unique("alice");
         register(u, "correct-horse-battery");
-        assertThat(call("POST", "/api/auth/register", null, Map.of("username", u, "password", "another-long-pass")).status())
-                .isEqualTo(409);
+        assertThat(call("POST", "/api/auth/register", null, registerBody(u, "another-long-pass")).status()).isEqualTo(409);
         assertThat(call("POST", "/api/auth/login", null,
-                Map.of("username", u, "password", "wrong-password!", "deviceName", "x", "kind", "mac")).status())
+                Map.of("username", u, "authKey", authKeyFor("wrong-password!"), "deviceName", "x", "kind", "mac")).status())
                 .isEqualTo(401);
         assertThat(call("POST", "/api/auth/login", null,
-                Map.of("username", "nobody-here", "password", "wrong-password!", "deviceName", "x", "kind", "mac")).status())
+                Map.of("username", "nobody-here", "authKey", authKeyFor("wrong-password!"), "deviceName", "x", "kind", "mac")).status())
                 .isEqualTo(401);
         assertThat(login(u, "correct-horse-battery", "mac")).isNotBlank();
     }
 
     @Test
-    void weakPasswordRejected() throws Exception {
-        assertThat(call("POST", "/api/auth/register", null, Map.of("username", unique("bob"), "password", "short")).status())
-                .isEqualTo(400);
+    void malformedKeyMaterialIsRejected() throws Exception {
+        Map<String, Object> ok = registerBody(unique("bob"), "correct-horse-battery");
+        for (String field : new String[] {"salt", "authKey", "wrappedAccountKey", "wrappedGroupKey"}) {
+            var bad = new java.util.HashMap<>(ok);
+            bad.put(field, "AAAA");
+            assertThat(call("POST", "/api/auth/register", null, bad).status()).as(field).isEqualTo(400);
+        }
+        var oldStyle = Map.of("username", unique("old"), "password", "correct-horse-battery");
+        assertThat(call("POST", "/api/auth/register", null, oldStyle).status()).isEqualTo(400);
+    }
+
+    @Test
+    void preloginGivesTheSameSaltEveryTimeAndHidesWhichUsersExist() throws Exception {
+        String u = register(unique("salt"), "correct-horse-battery");
+        Resp known = call("GET", "/api/auth/prelogin?username=" + u, null, null);
+        assertThat(known.status()).isEqualTo(200);
+        assertThat(known.body().get("kdf").asString()).isEqualTo("argon2id");
+        assertThat(known.body().get("memoryKiB").asInt()).isEqualTo(65536);
+        Resp ghost1 = call("GET", "/api/auth/prelogin?username=nobody-" + u, null, null);
+        Resp ghost2 = call("GET", "/api/auth/prelogin?username=nobody-" + u, null, null);
+        assertThat(ghost1.body().get("salt").asString()).isEqualTo(ghost2.body().get("salt").asString());
+        assertThat(ghost1.body().get("salt").asString()).hasSize(22).isNotEqualTo(known.body().get("salt").asString());
+    }
+
+    @Test
+    void windowsAndLinuxAreKnownPlatforms() throws Exception {
+        String u = register(unique("plat"), "correct-horse-battery");
+        String w = login(u, "correct-horse-battery", "windows");
+        login(u, "correct-horse-battery", "linux");
+        boolean seen = false;
+        for (JsonNode d : call("GET", "/api/devices", w, null).body()) seen |= d.get("kind").asString().equals("windows");
+        assertThat(seen).isTrue();
     }
 
     @Test
@@ -156,7 +184,7 @@ class ClipSyncIntegrationTest extends ApiTestSupport {
                 .body().get("token").asString();
 
         JsonNode devices = call("GET", "/api/devices", mac, null).body();
-        assertThat(devices.size()).isEqualTo(2);
+        assertThat(devices.size()).isEqualTo(3); // the registering device, the Mac login and the phone
         String phoneId = null;
         for (JsonNode d : devices) if (d.get("kind").asString().equals("android")) phoneId = d.get("id").asString();
 

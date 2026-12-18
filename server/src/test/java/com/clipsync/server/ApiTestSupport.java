@@ -38,15 +38,40 @@ public abstract class ApiTestSupport {
         return new Resp(r.statusCode(), node);
     }
 
+    /** Stand-in for the client's Argon2id: the server never sees the password, only this derived value. */
+    protected static String authKeyFor(String password) throws Exception {
+        byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(("test-auth:" + password).getBytes());
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(h);
+    }
+
+    protected static String randomWrappedKey() {
+        byte[] b = new byte[60]; // nonce 12 + key 32 + tag 16
+        new SecureRandom().nextBytes(b);
+        return Base64.getEncoder().encodeToString(b);
+    }
+
+    protected static String randomSalt() {
+        byte[] b = new byte[16];
+        new SecureRandom().nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
+
+    protected Map<String, Object> registerBody(String username, String password) throws Exception {
+        return Map.of("username", username, "salt", randomSalt(), "authKey", authKeyFor(password),
+                "wrappedAccountKey", randomWrappedKey(), "groupName", "Default", "wrappedGroupKey", randomWrappedKey(),
+                "deviceName", "registered-device", "kind", "other");
+    }
+
+    /** Registers the account (which also creates its first device) and returns the username. */
     protected String register(String username, String password) throws Exception {
-        Resp r = call("POST", "/api/auth/register", null, Map.of("username", username, "password", password));
+        Resp r = call("POST", "/api/auth/register", null, registerBody(username, password));
         if (r.status() != 201) throw new AssertionError("register failed: " + r);
         return username;
     }
 
     protected String login(String username, String password, String kind) throws Exception {
         Resp r = call("POST", "/api/auth/login", null,
-                Map.of("username", username, "password", password, "deviceName", kind + "-test", "kind", kind));
+                Map.of("username", username, "authKey", authKeyFor(password), "deviceName", kind + "-test", "kind", kind));
         if (r.status() != 200) throw new AssertionError("login failed: " + r);
         return r.body().get("token").asString();
     }

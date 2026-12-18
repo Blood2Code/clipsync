@@ -21,3 +21,4 @@ clipsync:
   pair-code-ttl: ${PAIR_CODE_TTL:5m}
   auth-attempts-per-window: ${AUTH_ATTEMPTS:10}
   auth-window: ${AUTH_WINDOW:15m}
+  salt-pepper: ${SALT_PEPPER:}

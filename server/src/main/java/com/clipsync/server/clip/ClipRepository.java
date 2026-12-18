@@ -15,14 +15,14 @@ public class ClipRepository {
     public ClipRepository(JdbcClient jdbc) { this.jdbc = jdbc; }
 
     /** @return false when a clip with this id already exists for the user (idempotent retry) */
-    public boolean insert(UUID userId, UUID deviceId, UUID id, String payload, OffsetDateTime createdAt) {
+    public boolean insert(UUID userId, UUID groupId, UUID deviceId, UUID id, String payload, OffsetDateTime createdAt) {
         try {
             return jdbc.sql("""
-                    INSERT INTO clips (id, user_id, device_id, payload, created_at, received_at)
-                    SELECT :id, :uid, :did, :payload, :created, :now
+                    INSERT INTO clips (id, user_id, group_id, device_id, payload, created_at, received_at)
+                    SELECT :id, :uid, :gid, :did, :payload, :created, :now
                     WHERE NOT EXISTS (SELECT 1 FROM clips WHERE user_id = :uid AND id = :id)
                     """)
-                    .param("id", id).param("uid", userId).param("did", deviceId)
+                    .param("id", id).param("uid", userId).param("gid", groupId).param("did", deviceId)
                     .param("payload", payload).param("created", createdAt).param("now", OffsetDateTime.now())
                     .update() == 1;
         } catch (org.springframework.dao.DuplicateKeyException race) {
@@ -30,30 +30,30 @@ public class ClipRepository {
         }
     }
 
-    public List<Clip> list(UUID userId, int limit) {
+    public List<Clip> list(UUID groupId, int limit) {
         return jdbc.sql("""
                 SELECT id, payload, created_at, device_id FROM clips
-                WHERE user_id = :uid ORDER BY received_at DESC, id LIMIT :limit
+                WHERE group_id = :gid ORDER BY received_at DESC, id LIMIT :limit
                 """)
-                .param("uid", userId).param("limit", limit)
+                .param("gid", groupId).param("limit", limit)
                 .query((rs, n) -> new Clip(rs.getObject("id", UUID.class), rs.getString("payload"),
                         rs.getObject("created_at", OffsetDateTime.class), rs.getObject("device_id", UUID.class)))
                 .list();
     }
 
-    public boolean delete(UUID userId, UUID id) {
-        return jdbc.sql("DELETE FROM clips WHERE user_id = :uid AND id = :id")
-                .param("uid", userId).param("id", id).update() == 1;
+    public boolean delete(UUID groupId, UUID id) {
+        return jdbc.sql("DELETE FROM clips WHERE group_id = :gid AND id = :id")
+                .param("gid", groupId).param("id", id).update() == 1;
     }
 
-    /** Keep only the newest {@code keep} clips of the user. */
-    public void trim(UUID userId, int keep) {
+    /** Keep only the newest {@code keep} clips of the group. */
+    public void trim(UUID groupId, int keep) {
         jdbc.sql("""
-                DELETE FROM clips WHERE user_id = :uid AND id NOT IN (
-                    SELECT id FROM (SELECT id FROM clips WHERE user_id = :uid
+                DELETE FROM clips WHERE group_id = :gid AND id NOT IN (
+                    SELECT id FROM (SELECT id FROM clips WHERE group_id = :gid
                                     ORDER BY received_at DESC, id LIMIT :keep) newest)
                 """)
-                .param("uid", userId).param("keep", keep).update();
+                .param("gid", groupId).param("keep", keep).update();
     }
 
     public int purgeOlderThan(OffsetDateTime cutoff) {

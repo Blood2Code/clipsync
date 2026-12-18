@@ -17,7 +17,7 @@ class RegistrationDisabledTest extends ApiTestSupport {
 
     @Test
     void registrationCanBeClosed() throws Exception {
-        Resp r = call("POST", "/api/auth/register", null, Map.of("username", "newuser", "password", "correct-horse-battery"));
+        Resp r = call("POST", "/api/auth/register", null, registerBody("newuser", "correct-horse-battery"));
         assertThat(r.status()).isEqualTo(403);
         assertThat(r.body().get("error").asString()).isEqualTo("registration_disabled");
     }

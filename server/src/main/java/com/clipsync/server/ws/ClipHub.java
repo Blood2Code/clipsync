@@ -21,31 +21,51 @@ import tools.jackson.databind.json.JsonMapper;
 public class ClipHub {
     private static final Logger log = LoggerFactory.getLogger(ClipHub.class);
 
-    private record Conn(UUID userId, UUID deviceId, WebSocketSession session) {}
+    private static final class Conn {
+        final UUID deviceId;
+        final WebSocketSession session;
+        volatile UUID groupId;
+
+        Conn(UUID deviceId, UUID groupId, WebSocketSession session) {
+            this.deviceId = deviceId;
+            this.groupId = groupId;
+            this.session = session;
+        }
+    }
 
     private final Map<String, Conn> conns = new ConcurrentHashMap<>();
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public void register(UUID userId, UUID deviceId, WebSocketSession raw) {
+    public void register(UUID deviceId, UUID groupId, WebSocketSession raw) {
         // sends may come from the HTTP threads and the scheduler at once
         var safe = new ConcurrentWebSocketSessionDecorator(raw, 5_000, 256 * 1024);
-        conns.put(raw.getId(), new Conn(userId, deviceId, safe));
+        conns.put(raw.getId(), new Conn(deviceId, groupId, safe));
     }
 
     public void unregister(WebSocketSession session) {
         conns.remove(session.getId());
     }
 
-    public void publishClip(UUID userId, UUID originDevice, ClipRepository.Clip clip) {
-        send(userId, originDevice, Map.of("type", "clip", "clip", clip));
+    public void publishClip(UUID groupId, UUID originDevice, ClipRepository.Clip clip) {
+        send(groupId, originDevice, Map.of("type", "clip", "clip", clip));
     }
 
-    public void publishDeleted(UUID userId, UUID clipId) {
-        send(userId, null, Map.of("type", "deleted", "id", clipId));
+    public void publishDeleted(UUID groupId, UUID clipId) {
+        send(groupId, null, Map.of("type", "deleted", "id", clipId));
+    }
+
+    /** A device was moved to another group: route to the new one from now on and tell the device to fetch its key. */
+    public void moveDevice(UUID deviceId, UUID groupId) {
+        for (Conn c : conns.values()) {
+            if (c.deviceId.equals(deviceId)) {
+                c.groupId = groupId;
+                trySend(c, json.writeValueAsString(Map.of("type", "group_changed", "groupId", groupId)));
+            }
+        }
     }
 
     public void disconnectDevice(UUID deviceId) {
-        conns.values().stream().filter(c -> c.deviceId().equals(deviceId)).forEach(c -> close(c, CloseStatus.POLICY_VIOLATION));
+        conns.values().stream().filter(c -> c.deviceId.equals(deviceId)).forEach(c -> close(c, CloseStatus.POLICY_VIOLATION));
     }
 
     public void sendTo(WebSocketSession raw, Map<String, Object> message) {
@@ -53,32 +73,32 @@ public class ClipHub {
         if (c != null) trySend(c, json.writeValueAsString(message));
     }
 
-    private void send(UUID userId, UUID exceptDevice, Map<String, Object> message) {
+    private void send(UUID groupId, UUID exceptDevice, Map<String, Object> message) {
         String text = json.writeValueAsString(message);
         for (Conn c : conns.values()) {
-            if (c.userId().equals(userId) && !c.deviceId().equals(exceptDevice)) trySend(c, text);
+            if (c.groupId.equals(groupId) && !c.deviceId.equals(exceptDevice)) trySend(c, text);
         }
     }
 
     private void trySend(Conn c, String text) {
         try {
-            c.session().sendMessage(new TextMessage(text));
+            c.session.sendMessage(new TextMessage(text));
         } catch (Exception e) {
-            log.debug("closing ws {} after send failure: {}", c.session().getId(), e.toString());
+            log.debug("closing ws {} after send failure: {}", c.session.getId(), e.toString());
             close(c, CloseStatus.SESSION_NOT_RELIABLE);
         }
     }
 
     private void close(Conn c, CloseStatus status) {
-        conns.remove(c.session().getId());
-        try { c.session().close(status); } catch (IOException ignored) { }
+        conns.remove(c.session.getId());
+        try { c.session.close(status); } catch (IOException ignored) { }
     }
 
     @Scheduled(fixedRate = 25_000)
     void pingAll() {
         for (Conn c : conns.values()) {
             try {
-                c.session().sendMessage(new PingMessage());
+                c.session.sendMessage(new PingMessage());
             } catch (Exception e) {
                 close(c, CloseStatus.SESSION_NOT_RELIABLE);
             }
