@@ -20,5 +20,7 @@ public record AppProperties(
         /** Largest encrypted blob (an image up to 10 MiB plus encryption overhead). */
         @DefaultValue("10493952") long maxBlobBytes,
         /** Total encrypted blob bytes one group may hold at a time. */
-        @DefaultValue("268435456") long groupBlobQuotaBytes) {
+        @DefaultValue("268435456") long groupBlobQuotaBytes,
+        /** Total encrypted blob bytes one account may hold across all its groups. */
+        @DefaultValue("536870912") long userBlobQuotaBytes) {
 }

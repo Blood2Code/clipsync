@@ -40,7 +40,13 @@ public class GroupController {
     private final GroupRepository groups;
     private final DeviceRepository devices;
 
-    public GroupController(GroupRepository groups, DeviceRepository devices) {
+    private final com.clipsync.server.blob.BlobRepository blobs;
+    private final com.clipsync.server.blob.BlobStore blobStore;
+
+    public GroupController(GroupRepository groups, DeviceRepository devices,
+                           com.clipsync.server.blob.BlobRepository blobs, com.clipsync.server.blob.BlobStore blobStore) {
+        this.blobs = blobs;
+        this.blobStore = blobStore;
         this.groups = groups;
         this.devices = devices;
     }
@@ -84,7 +90,9 @@ public class GroupController {
         if (groups.count(me.userId()) <= 1) {
             throw new ApiException(HttpStatus.CONFLICT, "last_group", "an account needs at least one group");
         }
+        var orphaned = blobs.idsOfGroup(id); // the rows go with the group (cascade); the files must follow
         groups.delete(me.userId(), id);
+        orphaned.forEach(blobStore::delete);
     }
 
     private static ApiException notFound() {

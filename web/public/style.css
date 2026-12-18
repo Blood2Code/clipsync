@@ -34,3 +34,8 @@ ul.cards li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .badge { font-size: .75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--muted); color: var(--muted); }
 select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); font: inherit; }
 #busy { margin: 8px 0; }
+.drop { border: 2px dashed var(--muted); border-radius: 12px; padding: 14px; margin: 8px 0 14px; text-align: center; color: var(--muted); }
+.drop.over, .drop:focus { border-color: var(--accent); color: var(--fg); outline: none; }
+.link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+.drop progress { width: 100%; margin-top: 8px; }
+li img.clip-img { max-width: 100%; max-height: 360px; border-radius: 8px; display: block; }

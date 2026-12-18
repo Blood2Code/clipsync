@@ -1,0 +1,97 @@
+// Encrypted blob format "CSB1" (images now, files later). See scripts/gen-blob-vectors.mjs for the exact definition:
+//   blob  = "CSB1" || salt(16) || chunk_0 || ... || chunk_n
+//   key   = HKDF-SHA256(group key, salt, "clipsync/v2/blob")
+//   chunk = AES-256-GCM(key, nonce = 11-byte big-endian counter || final flag, up to 64 KiB) -> ciphertext || tag
+// Chunks keep memory flat and let a client stream; the final flag makes truncation fail authentication.
+
+const MAGIC = [0x43, 0x53, 0x42, 0x31]; // "CSB1"
+const SALT_LEN = 16;
+const HEADER = MAGIC.length + SALT_LEN;
+export const CHUNK = 65536;
+const TAG = 16;
+
+async function blobKey(groupKey: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', groupKey, 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt, info: new TextEncoder().encode('clipsync/v2/blob') },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+function nonce(index: number, final: boolean): Uint8Array<ArrayBuffer> {
+  const n = new Uint8Array(12);
+  new DataView(n.buffer).setUint32(7, index, false); // bytes 3..10 hold the 8-byte counter; its high half stays 0
+  n[11] = final ? 1 : 0;
+  return n;
+}
+
+export async function sealBlob(groupKey: Uint8Array<ArrayBuffer>, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return sealBlobWithSalt(groupKey, plain, crypto.getRandomValues(new Uint8Array(SALT_LEN)));
+}
+
+export async function sealBlobWithSalt(groupKey: Uint8Array<ArrayBuffer>, plain: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await blobKey(groupKey, salt);
+  const count = Math.max(1, Math.ceil(plain.length / CHUNK));
+  const out = new Uint8Array(HEADER + plain.length + count * TAG);
+  out.set(MAGIC, 0);
+  out.set(salt, MAGIC.length);
+  let pos = HEADER;
+  for (let i = 0; i < count; i++) {
+    const ct = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: nonce(i, i === count - 1) }, key, plain.subarray(i * CHUNK, (i + 1) * CHUNK)));
+    out.set(ct, pos);
+    pos += ct.length;
+  }
+  return out;
+}
+
+export async function openBlob(groupKey: Uint8Array<ArrayBuffer>, blob: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  if (blob.length < HEADER + TAG || MAGIC.some((b, i) => blob[i] !== b)) throw new Error('not an encrypted blob');
+  const key = await blobKey(groupKey, blob.slice(MAGIC.length, HEADER));
+  const body = blob.length - HEADER;
+  const full = CHUNK + TAG;
+  const count = Math.max(1, Math.ceil(body / full));
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    const start = HEADER + i * full;
+    const slice = blob.subarray(start, Math.min(start + full, blob.length));
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce(i, i === count - 1) }, key, slice));
+    parts.push(plain);
+    total += plain.length;
+  }
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const p of parts) { out.set(p, pos); pos += p.length; }
+  return out;
+}
+
+// ---- the clip that announces an image ----
+// An image clip is an ordinary encrypted text clip whose text is this prefix followed by JSON. The server cannot tell it
+// from text; clients that do not know images just show the line.
+export const IMAGE_PREFIX = 'clipsync:image:v1:';
+
+export interface ImageMeta {
+  blob: string;   // blob id (UUID)
+  mime: string;   // of the decrypted bytes: image/webp, image/jpeg, image/png
+  w: number;
+  h: number;
+  size: number;   // decrypted bytes
+  thumb?: string; // tiny preview, base64 of a webp/jpeg; shown before the full image arrives
+  thumbMime?: string;
+}
+
+export function encodeImageMeta(m: ImageMeta): string {
+  return IMAGE_PREFIX + JSON.stringify(m);
+}
+
+export function parseImageMeta(text: string): ImageMeta | null {
+  if (!text.startsWith(IMAGE_PREFIX)) return null;
+  try {
+    const m = JSON.parse(text.slice(IMAGE_PREFIX.length));
+    const ok = typeof m.blob === 'string' && /^[0-9a-f-]{36}$/i.test(m.blob) && typeof m.mime === 'string'
+      && /^image\/(webp|jpeg|png|gif)$/.test(m.mime) && Number.isInteger(m.w) && Number.isInteger(m.h) && Number.isInteger(m.size);
+    return ok ? m as ImageMeta : null;
+  } catch {
+    return null;
+  }
+}
