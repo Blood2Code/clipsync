@@ -1,0 +1,4 @@
+include ':app'
+include ':tools:make-emoji-keys'
+include ':clipsync-core'
+project(':clipsync-core').projectDir = new File(settingsDir, '../android-core')

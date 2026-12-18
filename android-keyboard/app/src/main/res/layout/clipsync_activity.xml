@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView android:id="@+id/clipsync_intro" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_intro" android:textSize="14sp" />
+
+        <TextView android:id="@+id/clipsync_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" android:textSize="18sp" android:textStyle="bold" />
+
+        <TextView android:id="@+id/clipsync_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:textSize="14sp" />
+
+        <Switch android:id="@+id/clipsync_enable" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="16dp" android:text="@string/clipsync_enable" />
+
+        <Switch android:id="@+id/clipsync_receive" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:text="@string/clipsync_recv_switch" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_recv_help" android:textSize="12sp" />
+        <Button android:id="@+id/clipsync_battery" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_recv_battery" />
+
+        <Button android:id="@+id/clipsync_scan" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="@string/clipsync_scan" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:text="@string/clipsync_server_label" />
+        <EditText android:id="@+id/clipsync_server" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:autofillHints="url" android:inputType="textUri" />
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_max_kb" />
+        <EditText android:id="@+id/clipsync_max_kb" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:autofillHints="none" android:inputType="number" />
+
+        <Button android:id="@+id/clipsync_save" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_save" />
+
+        <Button android:id="@+id/clipsync_unpair" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/clipsync_unpair" />
+    </LinearLayout>
+</ScrollView>
