@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: clipsync-server
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/clipsync}
+    username: ${DB_USER:clipsync}
+    password: ${DB_PASSWORD:}
+  flyway:
+    enabled: true
+
+server:
+  port: ${PORT:8080}
+  # set to "framework" when running behind a reverse proxy (nginx, Caddy, ...)
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
+
+clipsync:
+  registration-enabled: ${REGISTRATION_ENABLED:true}
+  max-payload-bytes: ${MAX_PAYLOAD_BYTES:1048576}
+  history-limit: ${HISTORY_LIMIT:50}
+  retention: ${RETENTION:24h}
+  pair-code-ttl: ${PAIR_CODE_TTL:5m}
+  auth-attempts-per-window: ${AUTH_ATTEMPTS:10}
+  auth-window: ${AUTH_WINDOW:15m}
