@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.clipsync.core.Api
 import com.clipsync.core.PairingUri
+import com.clipsync.core.Session
 import com.clipsync.core.Store
 import com.clipsync.core.UrlRules
 import com.journeyapps.barcodescanner.ScanContract
@@ -31,6 +32,9 @@ class ClipSyncActivity : ComponentActivity() {
     private lateinit var server: EditText
     private lateinit var maxKb: EditText
     private lateinit var enable: Switch
+    private lateinit var username: EditText
+    private lateinit var password: EditText
+    private lateinit var signIn: Button
     private lateinit var receive: Switch
     private val io = Executors.newSingleThreadExecutor()
 
@@ -52,6 +56,10 @@ class ClipSyncActivity : ComponentActivity() {
         server = findViewById(R.id.clipsync_server)
         maxKb = findViewById(R.id.clipsync_max_kb)
         enable = findViewById(R.id.clipsync_enable)
+        username = findViewById(R.id.clipsync_username)
+        password = findViewById(R.id.clipsync_password)
+        signIn = findViewById(R.id.clipsync_signin)
+        signIn.setOnClickListener { signInWithPassword() }
         receive = findViewById(R.id.clipsync_receive)
         receive.setOnCheckedChangeListener { button, checked ->
             when {
@@ -98,7 +106,8 @@ class ClipSyncActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        server.setText(store.serverUrl)
+        server.setText(store.serverUrl.ifEmpty { getString(R.string.clipsync_default_server) })
+        username.setText(store.username)
         maxKb.setText(store.maxKb.toString())
         enable.isChecked = store.keyboardAutoSend
         receive.isChecked = store.receiveEnabled
@@ -124,6 +133,24 @@ class ClipSyncActivity : ComponentActivity() {
         refresh()
     }
 
+    private fun signInWithPassword() {
+        val user = username.text.toString().trim()
+        val pass = password.text.toString()
+        if (user.isEmpty() || pass.isEmpty()) return toast(getString(R.string.clipsync_status_not_paired))
+        val url = try {
+            UrlRules.normalize(server.text.toString())
+        } catch (e: IllegalArgumentException) {
+            return toast(e.message ?: "")
+        }
+        status.text = getString(R.string.clipsync_signing_in)
+        signIn.isEnabled = false
+        io.execute {
+            // Argon2id over the password takes a second or two: never on the main thread
+            val result = runCatching { Session.signIn(url, user, pass, deviceName()) }
+            runOnUiThread { finishSignIn(url, result) }
+        }
+    }
+
     private fun pair(qrText: String) {
         val parsed = try {
             PairingUri.parse(qrText)
@@ -132,19 +159,23 @@ class ClipSyncActivity : ComponentActivity() {
         }
         status.text = getString(R.string.clipsync_pairing)
         io.execute {
-            val result = runCatching {
-                Api.claim(parsed.serverUrl, parsed.code, "${Build.MANUFACTURER} ${Build.MODEL} (keyboard)".take(100))
-            }
-            runOnUiThread {
-                result.onSuccess {
-                    store.savePairing(parsed.serverUrl, it.token, parsed.key)
-                    server.setText(parsed.serverUrl)
-                    toast(getString(R.string.clipsync_paired))
-                }.onFailure { toast(it.message ?: "") }
-                refresh()
-            }
+            val result = runCatching { Session.pair(parsed, deviceName()) }
+            runOnUiThread { finishSignIn(parsed.serverUrl, result) }
         }
     }
+
+    private fun finishSignIn(url: String, result: Result<Session.SignedIn>) {
+        signIn.isEnabled = true
+        result.onSuccess {
+            Session.save(store, url, it)
+            server.setText(url)
+            password.setText("")
+            toast(getString(R.string.clipsync_paired))
+        }.onFailure { toast(it.message ?: "") }
+        refresh()
+    }
+
+    private fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL} (keyboard)".take(100)
 
     private fun refresh() {
         detail.text = buildString {
@@ -163,7 +194,8 @@ class ClipSyncActivity : ComponentActivity() {
             runOnUiThread {
                 status.text = when {
                     r.isFailure -> getString(R.string.clipsync_status_offline)
-                    r.getOrNull() == true -> getString(R.string.clipsync_status_connected, url)
+                    r.getOrNull() == true -> getString(R.string.clipsync_status_connected, url, store.username) +
+                        store.groupName.takeIf { it.isNotEmpty() }?.let { "\n" + getString(R.string.clipsync_group, it) }.orEmpty()
                     else -> getString(R.string.clipsync_status_rejected)
                 }
             }

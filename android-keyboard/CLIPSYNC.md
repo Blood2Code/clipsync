@@ -17,12 +17,13 @@ so no "Share" tap is needed. Everything else is stock HeliBoard.
 | `minSdk` 21 → 26 (Keystore AES-GCM, `java.util.Base64`, WorkManager) | `app/build.gradle.kts` |
 | Hook on clipboard change | `latin/ClipboardHistoryManager.kt` (one call) |
 | Hook, settings screen | `clipsync/ClipSyncBridge.kt`, `clipsync/ClipSyncActivity.kt`, entry "ClipSync" in main settings |
-| Shared pairing/encryption/queue code | `../android-core` (same module the phone app uses) |
+| Shared keys/encryption/queue code | `../android-core` |
 
 ## Behaviour
 
 - **Off by default.** Turn it on in *HeliBoard settings → ClipSync* after pairing.
-- Pair by scanning the QR from the Mac agent menu ("Pair phone") or from the web page.
+- Sign in with your ClipSync username and password (Settings → ClipSync). Scanning a pairing QR (Mac agent menu or web page) is an optional shortcut.
+- This one app also receives clips from the Mac (switch "Receive clips from the Mac"), has the share-sheet / text-selection "Send to Mac" entries and a Quick Settings tile, and follows the device into another group when you move it on the web page.
 - **Never sent:** text from password fields, anything copied in incognito mode (also when the app asks for no personalised
   learning), clips flagged `EXTRA_IS_SENSITIVE` (password managers), non-text clips, empty text.
   The rules live in `android-core/.../ClipPolicy.kt` and are unit tested.

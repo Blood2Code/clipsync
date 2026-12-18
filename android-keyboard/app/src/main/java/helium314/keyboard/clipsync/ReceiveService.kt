@@ -34,8 +34,9 @@ class ReceiveService : Service() {
         val store = Store(this)
         startForeground(NOTIFICATION_ID, notification(getString(R.string.clipsync_recv_connecting)))
         val key = store.key()
+        val accountKey = store.accountKey()
         val token = store.token()
-        if (!store.isPaired() || !store.receiveEnabled || key == null || token == null) {
+        if (!store.isPaired() || !store.receiveEnabled || key == null || accountKey == null || token == null) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -44,6 +45,7 @@ class ReceiveService : Service() {
             serverUrl = store.serverUrl,
             token = token,
             key = key,
+            accountKey = accountKey,
             maxBytes = store.maxKb * 1024,
             onClip = { _, text -> main.post { putOnClipboard(store, text) } },
             onState = { state -> main.post { onState(store, state) } },
@@ -66,6 +68,12 @@ class ReceiveService : Service() {
             Receiver.State.Connected -> update(getString(R.string.clipsync_recv_connected))
             is Receiver.State.Reconnecting -> update(getString(R.string.clipsync_recv_reconnecting))
             is Receiver.State.Notice -> store.lastResult = state.message
+            is Receiver.State.KeyChanged -> {
+                // this phone was moved to another group (from the web page): take its key and reconnect
+                store.updateGroup(state.key, state.groupId, state.groupName)
+                store.lastResult = "Group: ${state.groupName}"
+                onStartCommand(null, 0, 0)
+            }
             Receiver.State.AuthFailed -> {
                 store.authFailed = true
                 store.receiveEnabled = false
