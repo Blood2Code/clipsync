@@ -1,0 +1,22 @@
+# secrets
+.env
+*.pem
+*.key
+*.jks
+*.keystore
+local.properties
+
+# build output
+target/
+build/
+node_modules/
+web/public/js/
+*.class
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.gradle/
+.kotlin/

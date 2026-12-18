@@ -1,0 +1,45 @@
+{
+  "description": "AES-256-GCM, no AAD. payload = standard base64(nonce(12) || ciphertext || tag(16)). Shared by server, web, mac-agent and android tests.",
+  "keyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "keyBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "vectors": [
+    {
+      "name": "ascii",
+      "nonceHex": "a0a0a0a0a0a0a0a0a0a0a0a0",
+      "plaintext": "hello clipboard",
+      "payload": "oKCgoKCgoKCgoKCgTdQOj9HkLbHQIeztjE2UJ+KHTEx4n2LTTGv0HoUJaA=="
+    },
+    {
+      "name": "unicode",
+      "nonceHex": "b1b1b1b1b1b1b1b1b1b1b1b1",
+      "plaintext": "Salom, dunyo! O'zbekcha: o'g'il, ğüşiöç, 日本語, 🚀",
+      "payload": "sbGxsbGxsbGxsbGx5pvX2SItqdMptXFo7h4Gt+10WjM6m+EWNkAnr00sfd9xsrtAuHuECK+hZZjJdorJHeQap1bJUQtS8JihRAbmGTRQRxM8/V8/aX9gWKg="
+    },
+    {
+      "name": "multiline",
+      "nonceHex": "c2c2c2c2c2c2c2c2c2c2c2c2",
+      "plaintext": "line 1\nline 2\r\n\ttabbed \"quotes\" \\ backslash",
+      "payload": "wsLCwsLCwsLCwsLCHCupfkrGHtcsjeV38LfFhvuqFrQzlKU2+l0Hv3fksC/ROQiKCJVWI/0W3BKrXAoA8VlGTVxyO0zv2aQ="
+    },
+    {
+      "name": "single-char",
+      "nonceHex": "d3d3d3d3d3d3d3d3d3d3d3d3",
+      "plaintext": "x",
+      "payload": "09PT09PT09PT09PTZlMgTrbSCAFfzop9Jo/KQB0="
+    }
+  ],
+  "invalid": [
+    {
+      "name": "tampered-tag",
+      "payload": "oKCgoKCgoKCgoKCgTdQOj9HkLbHQIeztjE2UJ+KHTEx4n2LTTGv0HoUJaQ=="
+    },
+    {
+      "name": "too-short",
+      "payload": "AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    },
+    {
+      "name": "not-base64",
+      "payload": "***not base64***"
+    }
+  ]
+}
