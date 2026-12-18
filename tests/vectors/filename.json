@@ -186,8 +186,28 @@
       "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sh.download"
     },
     {
+      "input": "COM¹.txt",
+      "expected": "_COM¹.txt"
+    },
+    {
+      "input": "lpt².log",
+      "expected": "_lpt².log"
+    },
+    {
       "input": "tool.py",
       "expected": "tool.py.download"
+    },
+    {
+      "input": "a.pif",
+      "expected": "a.pif.download"
+    },
+    {
+      "input": "a.rpm",
+      "expected": "a.rpm.download"
+    },
+    {
+      "input": "a.wsh",
+      "expected": "a.wsh.download"
     },
     {
       "input": "setup.MSI",

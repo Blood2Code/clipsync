@@ -91,7 +91,10 @@ class ReceiveService : Service() {
     private fun saveToDownloads(name: String, mime: String, bytes: ByteArray): Boolean = try {
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name) // the store makes it unique ("name (1).pdf")
-            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime.ifEmpty { "application/octet-stream" })
+            // the type comes from the sanitised name, never from the network
+            val ext = name.substringAfterLast('.', "").lowercase()
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream")
             put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ClipSync")
         }
         val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)

@@ -98,8 +98,8 @@ object Sender {
         val (name, mime) = try {
             Images.checkSource(ctx, uri)
             Images.displayName(ctx, uri) to (ctx.contentResolver.getType(uri) ?: "application/octet-stream")
-        } catch (e: Images.ImageException) {
-            return SendOutcome.Rejected(e.message ?: "Could not read the file")
+        } catch (e: Exception) {
+            return SendOutcome.Rejected((e as? Images.ImageException)?.message ?: "Could not read the file")
         }
         val bytes = try {
             Images.readLimited(ctx, uri, Blob.MAX_FILE_BYTES, "file")
