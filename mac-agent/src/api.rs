@@ -185,3 +185,41 @@ pub async fn post_clip(server: &str, token: &str, id: &str, payload: &str, creat
 pub async fn fetch_group_key_for(p: &crate::sync::Params) -> Result<(crate::crypto::Key, String), ApiError> {
     crate::auth::fetch_group_key(&p.server_url, &p.token, &p.account_key).await
 }
+
+/// Uploads and downloads of encrypted blobs can take a while on a slow link: a longer timeout than for JSON.
+fn blob_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .user_agent(concat!("clipsync-mac-agent/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+/// Raw ciphertext in the body: no base64, no JSON.
+pub async fn put_blob(server: &str, token: &str, id: &str, bytes: Vec<u8>) -> PostOutcome {
+    let res = match blob_client()
+        .put(format!("{server}/api/blobs/{id}"))
+        .bearer_auth(token)
+        .header("Content-Type", "application/octet-stream")
+        .body(bytes)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return PostOutcome::Retry(e.without_url().to_string()),
+    };
+    let status = res.status().as_u16();
+    let msg = res.json::<serde_json::Value>().await.ok().and_then(|b| b.get("message").and_then(|m| m.as_str()).map(str::to_string));
+    match status {
+        201 => PostOutcome::Sent,
+        200 => PostOutcome::Duplicate,
+        401 => PostOutcome::Unauthorized,
+        400..=499 if status != 408 && status != 429 => PostOutcome::Rejected(msg.unwrap_or_else(|| format!("server refused the image (HTTP {status})"))),
+        _ => PostOutcome::Retry(msg.unwrap_or_else(|| format!("server error (HTTP {status})"))),
+    }
+}
+
+pub async fn get_blob(server: &str, token: &str, id: &str) -> Result<Vec<u8>, ApiError> {
+    let res = check(blob_client().get(format!("{server}/api/blobs/{id}")).bearer_auth(token).send().await.map_err(net)?).await?;
+    Ok(res.bytes().await.map_err(net)?.to_vec())
+}

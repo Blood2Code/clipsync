@@ -20,4 +20,11 @@ impl ClipSink for Pasteboard {
         OWN_CHANGE.store(SystemBoard.change_count(), Ordering::SeqCst);
         Ok(())
     }
+
+    fn set_image(&self, img: &image::RgbaImage) -> Result<(), String> {
+        let data = arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: std::borrow::Cow::Borrowed(img.as_raw()) };
+        arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())?;
+        OWN_CHANGE.store(SystemBoard.change_count(), Ordering::SeqCst);
+        Ok(())
+    }
 }
