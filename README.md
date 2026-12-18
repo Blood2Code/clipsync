@@ -1,32 +1,59 @@
 # ClipSync
 
-Text copied on your Android phone shows up in your Mac clipboard (`⌘V` pastes it) and on a web page.
-Everything is end-to-end encrypted: the server only relays and stores ciphertext and never sees the key.
+Text copied on one of your devices shows up on the others: Android phone, Mac (`⌘V` pastes it) and a web page.
+Everything is end-to-end encrypted: the server only relays and stores ciphertext and never sees a key or your password.
+Devices are grouped: devices in the same **group** share one clipboard, devices in different groups do not.
 
 | Folder | Stack | Status |
 |---|---|---|
 | `server/` | Java 21, Spring Boot 4, PostgreSQL, Flyway | ✅ stage 1 |
 | `web/` | HTML + TypeScript (served by the server) | ✅ stage 1 |
 | `mac-agent/` | Rust menu-bar app, see [mac-agent/README.md](mac-agent/README.md) | ✅ stage 2 |
-| `android/` | Kotlin app, see [android/README.md](android/README.md) | ✅ stage 3 (APK builds; not yet tried on a phone) |
-| `android-keyboard/` | HeliBoard fork, see [android-keyboard/CLIPSYNC.md](android-keyboard/CLIPSYNC.md) | stage 4 (builds; not yet tried on a phone) |
-| `android-core/` | shared Android library: crypto, pairing, API, offline queue, send rules | ✅ |
-| `tests/vectors/` | shared AES-GCM test vectors | ✅ |
+| `android-keyboard/` | The Android app: a HeliBoard keyboard fork with ClipSync built in, see [android-keyboard/CLIPSYNC.md](android-keyboard/CLIPSYNC.md) | ✅ stages 3-4 |
+| `android-core/` | shared Android library: keys, crypto, API, offline queue, send rules | ✅ |
+| `tests/vectors/` | shared crypto test vectors (AES-GCM clips, password → keys) | ✅ |
 
 ## Features
 
 - Phone → Mac and web: share menu, text-selection menu, Quick Settings tile, or the keyboard (automatic).
-- Mac → phone: Mac agent menu "Send my Mac clipboard to phone" + phone app "Mac'dan clip qabul qilish". Both off by default.
-- Still to do (stage 5): images and files.
+- Mac → phone: Mac agent menu "Send my Mac clipboard to phone" + the phone's "Receive clips from the Mac" switch. Both off by default.
+- Sign in on every device with the same username and password. QR pairing is an optional shortcut.
+- The web page lists your devices and groups; move a device to another group with one click.
+- Still to do: images and files, Windows and Linux apps.
 
 ## Security model
 
-- **Auth:** username + password (BCrypt). Every device gets its own revocable random token; only its SHA-256 is stored.
-- **Pairing:** a logged-in device calls `POST /api/pair/start` and gets a one-time code (5 min). A new device swaps it for its own token via `POST /api/pair/claim`. The encryption key travels in the QR/URL fragment only, never to the server.
-- **Encryption:** AES-256-GCM, fresh random 12-byte nonce per message, `payload = base64(nonce || ciphertext || tag)`. Same format in every client; see `tests/vectors/crypto.json`.
-- **Web:** the key arrives as `#k=<base64url>`, is saved in `localStorage` and removed from the address bar. The page has a strict CSP (`script-src 'self'`).
-- **Rate limit:** login / register / pair-claim are limited per client IP (10 per 15 min, in memory). Behind a proxy set `FORWARD_HEADERS_STRATEGY=framework`.
+**Keys.** Your password never leaves the device. Each client turns it into keys:
+
+```
+password --NFKC--> Argon2id (64 MiB, 3 passes, salt from the server) --> master key
+master key --HKDF--> authKey   sent to the server as the "password" (the server BCrypts it again)
+master key --HKDF--> kek       stays on the device; unwraps the account key
+account key  (random, made at registration) is stored on the server wrapped with the kek
+group key    (random, one per group)        is stored on the server wrapped with the account key
+```
+
+So the server holds only ciphertext it cannot open. A device that knows the password derives the kek, unwraps the account
+key, then unwraps the key of its group. Clips are AES-256-GCM encrypted with the group key; `payload = base64(nonce || ciphertext || tag)`.
+The exact steps and test data are in `scripts/gen-account-vectors.mjs` and `tests/vectors/account.json`; the web page, the
+Mac agent and Android all reproduce them byte for byte.
+
+- **Your password is also your key.** If you forget it, old clips cannot be recovered. Use at least 12 characters: whoever gets
+  a copy of the server database could guess passwords offline (Argon2id makes each guess expensive, not impossible).
+- **Clients refuse weak settings.** A server that asks for cheaper Argon2 parameters than the built-in minimum is rejected.
+- **Groups are enforced by the server, not by cryptography.** All devices of one account know the account key. The server
+  only hands a device the wrapped key of its *own* group and only routes clips inside a group. Moving a device to another
+  group changes what it receives, it does not rotate keys.
+- **Device tokens.** Every device has its own revocable random token; only its SHA-256 is stored.
+- **QR pairing (optional).** A signed-in device calls `POST /api/pair/start` for a one-time code (5 min) and shows it in a QR together
+  with the account key. The new device swaps the code for its own token and joins the group of the device that started pairing.
+  The key never reaches the server. The QR holds a secret: do not share a screenshot.
+- **Web:** the account key is kept in `localStorage` after you sign in. Strict CSP (`script-src 'self' 'wasm-unsafe-eval'`; the
+  WebAssembly permission is for Argon2id).
+- **Rate limit:** login / register / prelogin / pair-claim are limited per client IP (10 per 15 min, in memory). Behind a proxy set `FORWARD_HEADERS_STRATEGY=framework`.
 - **HTTPS:** in production run behind a TLS-terminating proxy (Caddy, nginx, ...). WebCrypto only works on HTTPS or `localhost`, and the WebSocket must be `wss://`.
+- **Upgrading from v1** (one shared key): v1 devices get 401 and accounts made before the upgrade cannot sign in again.
+  Create a new account (or delete the old one, see "Upgrade notes").
 
 ## Run with Docker
 
@@ -58,7 +85,8 @@ Open http://localhost:8080 (`localhost` counts as a secure context, so WebCrypto
 | `HISTORY_LIMIT` | 50 | newest clips kept per user |
 | `RETENTION` | 24h | clips older than this are deleted |
 | `PAIR_CODE_TTL` | 5m | pairing code lifetime |
-| `AUTH_ATTEMPTS`, `AUTH_WINDOW` | 10, 15m | login/register/claim rate limit |
+| `AUTH_ATTEMPTS`, `AUTH_WINDOW` | 10, 15m | login/register/prelogin/claim rate limit |
+| `SALT_PEPPER` | random per start | keeps the fake salt for unknown usernames stable across restarts (set it if you restart often) |
 | `FORWARD_HEADERS_STRATEGY` | none | `framework` behind a reverse proxy |
 
 ## API
@@ -67,38 +95,33 @@ All JSON. Authenticated calls send `Authorization: Bearer <device token>`. Error
 
 | Call | Notes |
 |---|---|
-| `POST /api/auth/register` `{username,password}` | 403 when registration is closed. Password 10-72 chars |
-| `POST /api/auth/login` `{username,password,deviceName,kind}` | `kind`: `mac`/`android`/`web`/`other`. Returns `{token,deviceId}` |
+| `GET /api/auth/prelogin?username=` | no auth. `{salt,kdf,memoryKiB,iterations,parallelism}`; unknown users get a stable fake salt |
+| `POST /api/auth/register` `{username,salt,authKey,wrappedAccountKey,groupName?,wrappedGroupKey,deviceName,kind}` | 403 when closed. Creates the account, its first group and device. Returns `{token,deviceId,groupId}` |
+| `POST /api/auth/login` `{username,authKey,deviceName,kind}` | `kind`: `mac`/`android`/`web`/`windows`/`linux`/`other`. Returns `{token,deviceId,groupId}` |
+| `GET /api/me` | auth. `{username,deviceId,kind,salt,wrappedAccountKey,group:{id,name,wrappedKey}}`: only the device's own group key |
+| `GET/POST /api/groups`, `PATCH/DELETE /api/groups/{id}` | list (ids, names, member devices; never keys), create `{name,wrappedKey}`, rename, delete (must be empty, never the last) |
+| `GET /api/devices`, `PATCH /api/devices/{id}` `{name}`, `DELETE /api/devices/{id}` | revoking drops the token and its WebSocket |
+| `PUT /api/devices/{id}/group` `{groupId}` | move a device to another group; it is told over its WebSocket |
 | `POST /api/pair/start` | auth. Returns `{code,expiresAt}` |
-| `POST /api/pair/claim` `{code,deviceName,kind}` | no auth. One-time. Returns `{token,deviceId}` |
-| `GET /api/devices`, `DELETE /api/devices/{id}` | revoking drops the token and its WebSocket |
-| `POST /api/clips` `{id(UUID),payload,createdAt}` | 201 new, 200 duplicate id (not stored twice), 413 too large |
-| `GET /api/clips?limit=50`, `DELETE /api/clips/{id}` | newest first |
+| `POST /api/pair/claim` `{code,deviceName,kind}` | no auth. One-time. Returns `{token,deviceId,groupId}` |
+| `POST /api/clips` `{id(UUID),payload,createdAt,groupId?}` | 201 new, 200 duplicate id, 413 too large, 409 `wrong_group` if `groupId` is not the device's group (stale key) |
+| `GET /api/clips?limit=50`, `DELETE /api/clips/{id}` | the device's group only, newest first |
 | `WS /ws` | see below |
 
-**WebSocket:** connect, then the first frame must be `{"type":"auth","token":"..."}` (within 5 s; the token is not in the URL so it stays out of access logs). Server replies `{"type":"ready"}`, then pushes `{"type":"clip","clip":{...}}` (not echoed to the sending device) and `{"type":"deleted","id":"..."}`. Send `{"type":"ping"}` and get `{"type":"pong"}`; the server also sends protocol pings every 25 s. Clients reconnect with backoff and refetch `GET /api/clips?limit=1`.
-
-## Try stage 1 by hand
-
-```bash
-S=http://localhost:8080
-curl -XPOST $S/api/auth/register -H 'Content-Type: application/json' -d '{"username":"me","password":"a-long-password"}'
-TOKEN=$(curl -s -XPOST $S/api/auth/login -H 'Content-Type: application/json' \
-  -d '{"username":"me","password":"a-long-password","deviceName":"curl","kind":"other"}' | jq -r .token)
-
-KEY=$(node scripts/new-key.mjs)                     # stands in for the Mac agent's key
-curl -XPOST $S/api/clips -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d "$(node scripts/encrypt-clip.mjs $KEY 'hello from curl')"
-
-echo "$S/#k=$KEY"                                   # open this URL, sign in: the clip is decrypted in the browser
-```
+**WebSocket:** connect, then the first frame must be `{"type":"auth","token":"..."}` (within 5 s; the token is not in the URL so it stays out of access logs). Server replies `{"type":"ready"}`, then pushes `{"type":"clip","clip":{...}}` (only clips of the device's group; not echoed to the sender), `{"type":"deleted","id":"..."}` and `{"type":"group_changed","groupId":"..."}` (the device was moved: fetch `/api/me` and switch to the new key). Send `{"type":"ping"}` and get `{"type":"pong"}`; the server also sends protocol pings every 25 s. Clients reconnect with backoff and refetch `GET /api/clips?limit=1`.
 
 ## Tests
 
 ```bash
 cd server && mvn test              # integration tests on H2 (PostgreSQL mode), no Docker needed
 cd web && npm test                 # builds TS, checks the shared crypto vectors with WebCrypto
-node scripts/gen-vectors.mjs       # regenerate tests/vectors/crypto.json (test data only)
+node scripts/gen-vectors.mjs           # regenerate tests/vectors/crypto.json (test data only)
+node scripts/gen-account-vectors.mjs   # regenerate tests/vectors/account.json (Argon2id/HKDF/wrapping)
+
+# end-to-end against a running server (registration must be enabled; they create throw-away accounts):
+CLIPSYNC_E2E_SERVER=http://localhost:8080 npm test                                   # in web/
+CLIPSYNC_E2E_SERVER=http://localhost:8080 cargo test                                 # in mac-agent/
+CLIPSYNC_E2E_SERVER=http://localhost:8080 gradle :clipsync-core:testDebugUnitTest    # in android-keyboard/
 ```
 
 Migrations are plain SQL that works on both PostgreSQL and H2, so tests run without a database server. Verify on a real PostgreSQL via `docker compose up` before deploying.
@@ -106,3 +129,13 @@ Migrations are plain SQL that works on both PostgreSQL and H2, so tests run with
 ## Not secrets
 
 `.env`, keys and tokens are git-ignored. Nothing secret is logged: tokens and passwords never appear in log output, and clip payloads are not logged.
+
+## Upgrade notes
+
+Moving a v1 deployment (one shared key) to v2 runs migration `V2__groups_and_account_keys.sql`. It adds columns and tables and
+deletes nothing, but old accounts have no password-derived keys, so their devices get 401 and they cannot sign in again.
+To remove such an account (and its devices and clips) and free its username:
+
+```sql
+DELETE FROM users WHERE wrapped_account_key IS NULL;   -- accounts made before v2
+```
