@@ -22,8 +22,9 @@ object ClipSyncBridge {
         if (!store.keyboardAutoSend) return // off by default; do not even look at the clipboard
 
         val description = clip?.description
-        if (clip != null && description?.hasMimeType("image/*") == true && clip.itemCount > 0 && clip.getItemAt(0).uri != null) {
-            sendImage(context, clip, settings)
+        // a copied image or file (a content URI rather than text): same privacy rules as text
+        if (clip != null && description?.hasMimeType("text/*") != true && clip.itemCount > 0 && clip.getItemAt(0).uri != null) {
+            sendUri(context, clip, settings)
             return
         }
         val isText = description?.hasMimeType("text/*") == true && clip.itemCount > 0
@@ -51,8 +52,8 @@ object ClipSyncBridge {
     private val imageDedupe = ClipPolicy.Deduper()
     private val imageWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
-    /** A copied image: same privacy rules as text, then compress + encrypt + queue off the main thread. */
-    private fun sendImage(context: Context, clip: ClipData, settings: SettingsValues?) {
+    /** A copied image or file: same privacy rules as text, then read + encrypt + queue off the main thread. */
+    private fun sendUri(context: Context, clip: ClipData, settings: SettingsValues?) {
         val store = Store(context)
         val description = clip.description
         val decision = ClipPolicy.decide(
@@ -68,6 +69,7 @@ object ClipSyncBridge {
         val uri = clip.getItemAt(0).uri ?: return
         if (decision != ClipPolicy.Decision.SEND || imageDedupe.isDuplicate(uri.toString())) return
         val app = context.applicationContext
-        imageWorker.execute { Sender.sendImage(app, uri) }
+        val isImage = description.hasMimeType("image/*")
+        imageWorker.execute { if (isImage) Sender.sendImage(app, uri) else Sender.sendFile(app, uri) }
     }
 }

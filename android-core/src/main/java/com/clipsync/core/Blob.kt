@@ -104,4 +104,30 @@ object Blob {
             null
         }
     }
+
+    // ---- files: same blob, announced by "clipsync:file:v1:{json}" ----
+
+    const val FILE_PREFIX = "clipsync:file:v1:"
+    const val MAX_FILE_BYTES = 25L * 1024 * 1024
+
+    /** [name] is untrusted: always pass it through [FileNames.safe] before using it as a file name. */
+    class FileMeta(val blob: String, val name: String, val mime: String, val size: Long)
+
+    fun encodeFileMeta(m: FileMeta): String = FILE_PREFIX + JSONObject()
+        .put("blob", m.blob).put("name", m.name).put("mime", m.mime).put("size", m.size).toString()
+
+    fun parseFileMeta(text: String): FileMeta? {
+        if (!text.startsWith(FILE_PREFIX)) return null
+        return try {
+            val j = JSONObject(text.substring(FILE_PREFIX.length))
+            val blob = j.getString("blob")
+            val name = j.getString("name")
+            val mime = j.getString("mime")
+            val size = j.getLong("size")
+            if (!Regex("[0-9a-fA-F-]{36}").matches(blob) || name.length > 1000 || mime.length > 200 || size !in 0..MAX_FILE_BYTES) return null
+            FileMeta(blob, name, mime, size)
+        } catch (e: Exception) {
+            null
+        }
+    }
 }

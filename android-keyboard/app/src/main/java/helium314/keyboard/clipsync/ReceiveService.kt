@@ -51,6 +51,8 @@ class ReceiveService : Service() {
             onClip = { _, text -> main.post { if (store.token() == token) putOnClipboard(store, text) } },
             onState = { state -> main.post { if (store.token() == token) onState(store, state) } },
             onImage = { id, meta, bytes -> main.post { if (store.token() == token) putImageOnClipboard(store, id, meta, bytes) } },
+            // writing a file (up to 25 MB) happens on the receiver's thread; only the clipboard call needs the main thread
+            onFile = { _, meta, bytes -> if (store.token() == token && !store.paused) saveFile(store, meta, bytes) },
         ).also { it.start() }
         watchNetwork()
         return START_STICKY
@@ -62,6 +64,43 @@ class ReceiveService : Service() {
         // marked, so the keyboard does not send it back to the Mac
         cm.setPrimaryClip(ClipMarker.newMarkedClip(text))
         store.lastResult = getString(R.string.clipsync_recv_last_received)
+    }
+
+    /**
+     * A received file: kept in the cache for pasting (a content URI the pasting app may read) and also saved in
+     * Downloads/ClipSync on Android 10+. The name from the network is sanitised first; nothing is ever opened.
+     */
+    private fun saveFile(store: Store, meta: com.clipsync.core.Blob.FileMeta, bytes: ByteArray) {
+        val name = com.clipsync.core.FileNames.safe(meta.name)
+        val root = java.io.File(cacheDir, "clipsync-files").apply { mkdirs() }
+        root.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.deleteRecursively() }
+        val dir = java.io.File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() } // a name made here; the file keeps its real name inside
+        val file = java.io.File(dir, name)
+        file.writeBytes(bytes)
+        val saved = if (android.os.Build.VERSION.SDK_INT >= 29) saveToDownloads(name, meta.mime, bytes) else false
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.clipsync.files", file)
+        main.post {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipMarker.newMarkedFileClip(contentResolver, uri))
+            store.lastResult = getString(R.string.clipsync_recv_last_received)
+            android.widget.Toast.makeText(this, if (saved) getString(R.string.clipsync_file_saved, name) else getString(R.string.clipsync_file_received, name), android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @android.annotation.SuppressLint("InlinedApi")
+    private fun saveToDownloads(name: String, mime: String, bytes: ByteArray): Boolean = try {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name) // the store makes it unique ("name (1).pdf")
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime.ifEmpty { "application/octet-stream" })
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/ClipSync")
+        }
+        val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) false else {
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            true
+        }
+    } catch (e: Exception) {
+        false
     }
 
     /** The image goes to a cache file; the clipboard gets a content URI that the pasting app is allowed to read. */

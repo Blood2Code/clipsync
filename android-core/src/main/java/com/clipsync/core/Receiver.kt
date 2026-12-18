@@ -25,6 +25,8 @@ class Receiver(
     private val onState: (State) -> Unit,
     /** An image clip: called with the decrypted, checked image bytes (off the main thread). */
     private val onImage: (id: String, meta: Blob.ImageMeta, bytes: ByteArray) -> Unit = { _, _, _ -> },
+    /** A file clip: called with the decrypted bytes and the announced (untrusted) meta (off the main thread). */
+    private val onFile: (id: String, meta: Blob.FileMeta, bytes: ByteArray) -> Unit = { _, _, _ -> },
 ) {
     sealed interface State {
         data object Connecting : State
@@ -120,7 +122,25 @@ class Receiver(
             if (apply) scheduler.execute { fetchImage(id, image) }
             return
         }
+        val file = Blob.parseFileMeta(text)
+        if (file != null) {
+            if (apply) scheduler.execute { fetchFile(id, file) }
+            return
+        }
         if (apply) onClip(id, text)
+    }
+
+    private fun fetchFile(id: String, meta: Blob.FileMeta) {
+        try {
+            val blob = Api.getBlob(serverUrl, token, meta.blob, Blob.maxBlobBytes(meta.size))
+            val bytes = Blob.open(key, meta.blob, blob)
+            if (bytes.size.toLong() != meta.size) throw Blob.BlobException("size mismatch")
+            onFile(id, meta, bytes)
+        } catch (e: Api.ApiException) {
+            if (e.message == "unauthorized") onState(State.AuthFailed) else onState(State.Notice(e.message ?: "Could not receive a file"))
+        } catch (e: Blob.BlobException) {
+            onState(State.Notice("A file from another device could not be verified"))
+        }
     }
 
     /** Download, authenticate (the blob id is bound into the encryption) and sanity-check, then hand over the bytes. */

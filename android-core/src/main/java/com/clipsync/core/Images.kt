@@ -32,7 +32,9 @@ object Images {
     }
 
     /** The bytes behind a content URI, at most 10 MB. */
-    fun read(context: Context, uri: Uri): ByteArray {
+    fun read(context: Context, uri: Uri): ByteArray = readLimited(context, uri, Blob.MAX_IMAGE_BYTES, "image")
+
+    fun readLimited(context: Context, uri: Uri, limit: Long, what: String): ByteArray {
         checkSource(context, uri)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -41,7 +43,7 @@ object Images {
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
-                    if (out.size() + n > Blob.MAX_IMAGE_BYTES) throw ImageException("This image is larger than 10 MB")
+                    if (out.size() + n > limit) throw ImageException("This $what is larger than ${limit / 1024 / 1024} MB")
                     out.write(buf, 0, n)
                 }
                 return out.toByteArray()
@@ -52,6 +54,14 @@ object Images {
             throw ImageException("Could not read the image: ${e.message ?: "unknown error"}")
         }
         throw ImageException("Could not open the image")
+    }
+
+    /** The name the sharing app gave the file (untrusted text: the receiver sanitises it). */
+    fun displayName(context: Context, uri: Uri): String {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.let { return it.take(255) }
+        }
+        return uri.lastPathSegment?.take(255) ?: "file"
     }
 
     class Header(val mime: String, val w: Int, val h: Int)
