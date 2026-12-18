@@ -78,4 +78,33 @@ class ApiServerTest {
         assertEquals(workId, me.groupId)
         assertTrue(workKey.contentEquals(Account.unwrapKey(phone.accountKey, me.wrappedGroupKey)))
     }
+
+    @Test
+    fun encryptedImageBlobTravelsAsRawBytesAndIsBoundToItsId() {
+        assumeNotNull(server)
+        val server = server!!
+        val t = ServerTestSupport(server)
+        val acc = t.register("blob")
+        val phone = Session.signIn(server, acc.username, acc.password, "Pixel blob")
+        val other = Session.signIn(server, acc.username, acc.password, "Pixel other")
+
+        val image = ByteArray(300_000) { (it * 31 % 251).toByte() }
+        val blobId = UUID.randomUUID().toString()
+        val file = java.io.File.createTempFile("blob", ".bin").apply { deleteOnExit() }
+        file.writeBytes(Blob.seal(phone.groupKey, blobId, image))
+
+        assertEquals(Api.ClipResult.Sent, Api.putBlob(server, phone.token, blobId, file))
+        assertEquals(Api.ClipResult.Duplicate, Api.putBlob(server, phone.token, blobId, file)) // retry after a lost response
+
+        val downloaded = Api.getBlob(server, other.token, blobId, Blob.maxBlobBytes(image.size.toLong()))
+        assertEquals(file.length(), downloaded.size.toLong())
+        org.junit.Assert.assertArrayEquals(image, Blob.open(other.groupKey, blobId, downloaded))
+        // announced under another id: authentication fails
+        assertTrue(runCatching { Blob.open(other.groupKey, UUID.randomUUID().toString(), downloaded) }.isFailure)
+        // a download limit smaller than the blob is refused
+        assertTrue(runCatching { Api.getBlob(server, other.token, blobId, 1000) }.isFailure)
+        // revoked device -> unauthorized
+        t.call("DELETE", "/api/devices/${t.deviceIdByName(acc.first.token, "Pixel other")}", acc.first.token, null)
+        assertEquals("unauthorized", runCatching { Api.getBlob(server, other.token, blobId, 400_000) }.exceptionOrNull()?.message)
+    }
 }

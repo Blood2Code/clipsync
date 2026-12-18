@@ -50,6 +50,7 @@ class ReceiveService : Service() {
             // events of a receiver whose session was replaced (sign-out, another account) are ignored
             onClip = { _, text -> main.post { if (store.token() == token) putOnClipboard(store, text) } },
             onState = { state -> main.post { if (store.token() == token) onState(store, state) } },
+            onImage = { id, meta, bytes -> main.post { if (store.token() == token) putImageOnClipboard(store, id, meta, bytes) } },
         ).also { it.start() }
         watchNetwork()
         return START_STICKY
@@ -60,6 +61,21 @@ class ReceiveService : Service() {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         // marked, so the keyboard does not send it back to the Mac
         cm.setPrimaryClip(ClipMarker.newMarkedClip(text))
+        store.lastResult = getString(R.string.clipsync_recv_last_received)
+    }
+
+    /** The image goes to a cache file; the clipboard gets a content URI that the pasting app is allowed to read. */
+    private fun putImageOnClipboard(store: Store, id: String, meta: com.clipsync.core.Blob.ImageMeta, bytes: ByteArray) {
+        if (store.paused) return
+        val dir = java.io.File(cacheDir, "clipsync-images").apply { mkdirs() }
+        // keep only the latest few: received images are not an archive
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
+        val ext = meta.mime.substringAfter('/').replace("jpeg", "jpg")
+        val file = java.io.File(dir, "$id.$ext") // the id is a server-checked UUID, never a path
+        file.writeBytes(bytes)
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.clipsync.files", file)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipMarker.newMarkedImageClip(contentResolver, uri))
         store.lastResult = getString(R.string.clipsync_recv_last_received)
     }
 

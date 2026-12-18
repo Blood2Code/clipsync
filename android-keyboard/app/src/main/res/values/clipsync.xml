@@ -43,4 +43,5 @@
     <string name="clipsync_recv_need_pair" translatable="false">Sign in first</string>
     <string name="clipsync_err_clipboard_empty" translatable="false">The clipboard is empty</string>
     <string name="clipsync_err_sensitive" translatable="false">The copied item is marked sensitive, so it was not sent</string>
+    <string name="clipsync_image_preparing" translatable="false">Preparing the image…</string>
 </resources>

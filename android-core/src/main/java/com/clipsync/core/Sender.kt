@@ -57,12 +57,66 @@ object Sender {
         return SendOutcome.Queued
     }
 
+    /**
+     * Reads the image behind [uri] (call off the main thread), compresses, encrypts it and queues the ciphertext; the
+     * worker uploads the bytes as one raw blob and then posts the small encrypted announcement clip.
+     */
+    fun sendImage(context: Context, uri: android.net.Uri): SendOutcome {
+        val ctx = context.applicationContext
+        val store = Store(ctx)
+        if (store.paused) return SendOutcome.Rejected(ctx.getString(R.string.err_paused))
+        val key = store.key()
+        if (!store.isPaired() || key == null) return SendOutcome.Rejected(ctx.getString(R.string.err_not_paired))
+        val prepared = try {
+            Images.prepare(Images.read(ctx, uri))
+        } catch (e: Images.ImageException) {
+            return SendOutcome.Rejected(e.message ?: "Could not read the image")
+        }
+        val id = UUID.randomUUID().toString()
+        val blobId = UUID.randomUUID().toString()
+        val meta = Blob.ImageMeta(blobId, prepared.mime, prepared.w, prepared.h, prepared.bytes.size.toLong(), prepared.thumb, "image/jpeg")
+        store.blobFile(id).writeBytes(Blob.seal(key, blobId, prepared.bytes))
+        val entry = JSONObject()
+            .put("id", id)
+            .put("payload", Crypto.encrypt(key, Blob.encodeImageMeta(meta)))
+            .put("createdAt", Instant.now().toString())
+            .put("groupId", store.groupId)
+            .put("blobId", blobId)
+        store.queueFile(id).writeText(entry.toString())
+        schedule(ctx, id)
+        immediate.execute { SendWorker.deliver(ctx, id) }
+        return SendOutcome.Queued
+    }
+
+    private fun schedule(ctx: Context, id: String) {
+        val request = OneTimeWorkRequestBuilder<SendWorker>()
+            .setInputData(workDataOf("id" to id))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork("clip-$id", ExistingWorkPolicy.KEEP, request)
+    }
+
     private val immediate = java.util.concurrent.Executors.newSingleThreadExecutor()
 }
 
 class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     companion object {
         private const val MAX_ATTEMPTS = 20
+
+        /** Uploads the image first (if the entry has one), then posts the clip. The server dedupes both by id, so retries are safe. */
+        private fun attempt(store: Store, token: String, id: String, entry: JSONObject): Api.ClipResult {
+            val blobId = entry.optString("blobId")
+            if (blobId.isNotEmpty()) {
+                val blob = store.blobFile(id)
+                if (!blob.exists()) return Api.ClipResult.Rejected("The queued image file is gone")
+                when (val r = Api.putBlob(store.serverUrl, token, blobId, blob)) {
+                    Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {}
+                    else -> return r
+                }
+            }
+            return Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"), entry.optString("groupId").ifEmpty { null })
+        }
 
         /** One delivery attempt right now. @return true if the clip left the queue (sent or refused for good). */
         fun deliver(ctx: Context, id: String): Boolean {
@@ -71,9 +125,9 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val token = store.token()
             if (!file.exists() || token == null || store.serverUrl.isEmpty()) return false
             val entry = try { JSONObject(file.readText()) } catch (e: Exception) { return false }
-            return when (Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"), entry.optString("groupId").ifEmpty { null })) {
+            return when (attempt(store, token, id, entry)) {
                 Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
-                    file.delete()
+                    store.deleteQueued(id)
                     store.authFailed = false
                     store.lastResult = ctx.getString(R.string.result_sent)
                     true
@@ -91,20 +145,20 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
         val token = store.token()
         if (token == null || store.serverUrl.isEmpty()) {
-            file.delete()
+            store.deleteQueued(id)
             return Result.failure()
         }
         val entry = JSONObject(file.readText())
         // The server only keeps clips for a day; do not deliver stale ones after a very long offline period.
         if (Instant.parse(entry.getString("createdAt")).isBefore(Instant.now().minusSeconds(24 * 3600))) {
-            file.delete()
+            store.deleteQueued(id)
             store.lastResult = applicationContext.getString(R.string.result_expired)
             return Result.failure()
         }
 
-        return when (val r = Api.postClip(store.serverUrl, token, id, entry.getString("payload"), entry.getString("createdAt"), entry.optString("groupId").ifEmpty { null })) {
+        return when (val r = attempt(store, token, id, entry)) {
             Api.ClipResult.Sent, Api.ClipResult.Duplicate -> {
-                file.delete()
+                store.deleteQueued(id)
                 store.authFailed = false
                 store.lastResult = applicationContext.getString(R.string.result_sent)
                 Result.success()
@@ -112,25 +166,25 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Api.ClipResult.WrongGroup -> {
                 // moved to another group while this clip waited: it was encrypted with the old key and the plaintext
                 // is (deliberately) not kept, so it cannot be re-encrypted. Take the new key for the next copy.
-                file.delete()
+                store.deleteQueued(id)
                 runCatching { Session.refreshGroup(applicationContext) }
                 store.lastResult = applicationContext.getString(R.string.result_wrong_group)
                 Result.failure()
             }
             Api.ClipResult.Unauthorized -> {
-                file.delete()
+                store.deleteQueued(id)
                 store.authFailed = true
                 store.lastResult = applicationContext.getString(R.string.result_unauthorized)
                 Result.failure()
             }
             is Api.ClipResult.Rejected -> {
-                file.delete()
+                store.deleteQueued(id)
                 store.lastResult = applicationContext.getString(R.string.result_rejected, r.message)
                 Result.failure()
             }
             is Api.ClipResult.Retry -> {
                 if (runAttemptCount >= MAX_ATTEMPTS) {
-                    file.delete()
+                    store.deleteQueued(id)
                     store.lastResult = applicationContext.getString(R.string.result_gave_up, r.message)
                     return Result.failure()
                 }

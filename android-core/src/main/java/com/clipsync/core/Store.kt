@@ -86,7 +86,7 @@ class Store(context: Context) {
     fun unpair() {
         prefs.edit().remove("token").remove("key").remove("account_key").remove("group_id").remove("group_name")
             .putBoolean("auth_failed", false).apply()
-        queueFiles().forEach { it.delete() }
+        queueDir().listFiles()?.forEach { it.delete() }
     }
 
     // ---- offline queue: one file per pending clip. Only ciphertext is ever written here. ----
@@ -94,6 +94,15 @@ class Store(context: Context) {
     private fun queueDir(): File = File(ctx.filesDir, "queue").also { it.mkdirs() }
 
     fun queueFile(id: String): File = File(queueDir(), "$id.json")
+
+    /** The encrypted image waiting to be uploaded together with its announcement (also ciphertext only). */
+    fun blobFile(id: String): File = File(queueDir(), "$id.blob")
+
+    /** Removes a delivered or abandoned queue entry together with its image. */
+    fun deleteQueued(id: String) {
+        queueFile(id).delete()
+        blobFile(id).delete()
+    }
 
     fun queueFiles(): List<File> = queueDir().listFiles { f -> f.name.endsWith(".json") }?.toList() ?: emptyList()
 
