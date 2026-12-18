@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="err_paused">ClipSync pauzada</string>
+    <string name="err_not_paired">Avval ClipSync ilovasida Mac bilan ulaning</string>
+    <string name="err_empty">Matn bo\'sh</string>
+    <string name="err_too_big">Matn juda katta: %1$d KB (limit %2$d KB). Sozlamalarda limitni oshiring.</string>
+    <string name="result_sent">yuborildi ✓</string>
+    <string name="result_unauthorized">server qurilmani rad etdi, qayta ulang</string>
+    <string name="result_rejected">server rad etdi: %1$s</string>
+    <string name="result_retry">qayta uriniladi (%1$s)</string>
+    <string name="result_gave_up">ko\'p urinishdan keyin to\'xtatildi (%1$s)</string>
+    <string name="result_expired">24 soatdan oshgani uchun yuborilmadi</string>
+</resources>

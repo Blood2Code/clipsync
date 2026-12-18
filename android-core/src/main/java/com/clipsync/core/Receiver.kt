@@ -1,0 +1,183 @@
+package com.clipsync.core
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+/**
+ * Mac → phone: keeps a WebSocket to the server, decrypts incoming clips and hands the text to [onClip].
+ * Reconnects with backoff; after a *re*connect it also fetches the newest clip it has not seen yet.
+ * Protocol: first frame {"type":"auth","token":...}, server answers {"type":"ready"}, then {"type":"clip",...}.
+ */
+class Receiver(
+    private val serverUrl: String,
+    private val token: String,
+    private val key: ByteArray,
+    private val maxBytes: Int,
+    private val onClip: (id: String, text: String) -> Unit,
+    private val onState: (State) -> Unit,
+) {
+    sealed interface State {
+        data object Connecting : State
+        data object Connected : State
+        data class Reconnecting(val reason: String) : State
+        /** The server rejected the token: stop, the user has to pair again. */
+        data object AuthFailed : State
+        data class Notice(val message: String) : State
+    }
+
+    private val http = OkHttpClient.Builder()
+        .pingInterval(25, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val seen = LinkedHashSet<String>()
+    private var socket: WebSocket? = null
+    private var pending: ScheduledFuture<*>? = null
+    private var attempt = 0
+    private var everConnected = false
+    private var stopped = true
+
+    @Synchronized
+    fun start() {
+        if (!stopped) return
+        stopped = false
+        attempt = 0
+        connect()
+    }
+
+    @Synchronized
+    fun stop() {
+        stopped = true
+        pending?.cancel(false)
+        socket?.close(1000, "bye")
+        socket = null
+        scheduler.shutdownNow()
+        http.dispatcher.executorService.shutdown()
+    }
+
+    /** Called when the network comes back: reconnect now instead of waiting for the backoff timer. */
+    @Synchronized
+    fun reconnectNow() {
+        if (stopped) return
+        pending?.cancel(false)
+        socket?.cancel()
+        socket = null
+        attempt = 0
+        scheduler.execute { connect() }
+    }
+
+    @Synchronized
+    private fun connect() {
+        if (stopped) return
+        onState(State.Connecting)
+        val wsUrl = serverUrl.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/ws"
+        socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), Listener())
+    }
+
+    private fun scheduleReconnect(reason: String) {
+        synchronized(this) {
+            if (stopped) return
+            onState(State.Reconnecting(reason))
+            val delay = minOf(30L, 1L shl minOf(attempt, 5))
+            attempt++
+            pending = scheduler.schedule({ connect() }, delay, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun handle(id: String, payload: String, apply: Boolean) {
+        synchronized(seen) {
+            if (!seen.add(id)) return
+            if (seen.size > 200) seen.remove(seen.first())
+        }
+        if (payload.length > maxBytes * 2) {
+            onState(State.Notice("A clip from the Mac was skipped: it is larger than your limit"))
+            return
+        }
+        val text = try {
+            Crypto.decrypt(key, payload)
+        } catch (e: Crypto.CryptoException) {
+            onState(State.Notice("A clip could not be decrypted. Is this phone paired with the same key?"))
+            return
+        }
+        if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
+            onState(State.Notice("A clip from the Mac was skipped: it is larger than your limit"))
+            return
+        }
+        if (apply) onClip(id, text)
+    }
+
+    private inner class Listener : WebSocketListener() {
+        private var ready = false
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+            when (msg.optString("type")) {
+                "ready" -> {
+                    ready = true
+                    val reconnect = everConnected
+                    everConnected = true
+                    synchronized(this@Receiver) { attempt = 0 }
+                    onState(State.Connected)
+                    // catch up after a gap; the first connection of a session does not touch the clipboard
+                    if (reconnect) scheduler.execute { catchUp() }
+                }
+                "clip" -> msg.optJSONObject("clip")?.let { handle(it.getString("id"), it.getString("payload"), true) }
+            }
+        }
+
+        /** The server started the close handshake (it does so with 1008 for unknown tokens): answer it and react now. */
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+            closed(code, "closed by server")
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = closed(code, "closed")
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = closed(-1, t.message ?: "network error")
+
+        private var handled = false
+
+        private fun closed(code: Int, why: String) {
+            synchronized(this) { if (handled) return; handled = true }
+            if (!ready && code == 1008) {
+                // the server closes with "policy violation" when the token is unknown
+                onState(State.AuthFailed)
+                synchronized(this@Receiver) { stopped = true }
+                return
+            }
+            if (!ready && code == -1 && isUnauthorizedNow()) return
+            scheduleReconnect(why)
+        }
+    }
+
+    /** A failed handshake is ambiguous (server down vs. bad token), so ask the REST API. */
+    private fun isUnauthorizedNow(): Boolean = try {
+        Api.listClips(serverUrl, token, 1)
+        false
+    } catch (e: Api.ApiException) {
+        if (e.message == "unauthorized") {
+            onState(State.AuthFailed)
+            synchronized(this) { stopped = true }
+            true
+        } else false
+    }
+
+    private fun catchUp() {
+        val newest = try {
+            Api.listClips(serverUrl, token, 1).firstOrNull()
+        } catch (e: Api.ApiException) {
+            return
+        } ?: return
+        handle(newest.id, newest.payload, true)
+    }
+}
