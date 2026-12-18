@@ -88,6 +88,40 @@ object Sender {
         return SendOutcome.Queued
     }
 
+    /** Any file (up to 25 MB), shared the same way as an image: encrypted blob + small announcement, queued for the worker. */
+    fun sendFile(context: Context, uri: android.net.Uri): SendOutcome {
+        val ctx = context.applicationContext
+        val store = Store(ctx)
+        if (store.paused) return SendOutcome.Rejected(ctx.getString(R.string.err_paused))
+        val key = store.key()
+        if (!store.isPaired() || key == null) return SendOutcome.Rejected(ctx.getString(R.string.err_not_paired))
+        val (name, mime) = try {
+            Images.checkSource(ctx, uri)
+            Images.displayName(ctx, uri) to (ctx.contentResolver.getType(uri) ?: "application/octet-stream")
+        } catch (e: Images.ImageException) {
+            return SendOutcome.Rejected(e.message ?: "Could not read the file")
+        }
+        val bytes = try {
+            Images.readLimited(ctx, uri, Blob.MAX_FILE_BYTES, "file")
+        } catch (e: Images.ImageException) {
+            return SendOutcome.Rejected(e.message ?: "Could not read the file")
+        }
+        val id = UUID.randomUUID().toString()
+        val blobId = UUID.randomUUID().toString()
+        val meta = Blob.FileMeta(blobId, name, mime.take(200), bytes.size.toLong())
+        store.blobFile(id).writeBytes(Blob.seal(key, blobId, bytes))
+        val entry = JSONObject()
+            .put("id", id)
+            .put("payload", Crypto.encrypt(key, Blob.encodeFileMeta(meta)))
+            .put("createdAt", Instant.now().toString())
+            .put("groupId", store.groupId)
+            .put("blobId", blobId)
+        store.queueFile(id).writeText(entry.toString())
+        schedule(ctx, id)
+        immediate.execute { SendWorker.deliver(ctx, id) }
+        return SendOutcome.Queued
+    }
+
     private fun schedule(ctx: Context, id: String) {
         val request = OneTimeWorkRequestBuilder<SendWorker>()
             .setInputData(workDataOf("id" to id))

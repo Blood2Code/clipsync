@@ -44,4 +44,6 @@
     <string name="clipsync_err_clipboard_empty" translatable="false">The clipboard is empty</string>
     <string name="clipsync_err_sensitive" translatable="false">The copied item is marked sensitive, so it was not sent</string>
     <string name="clipsync_image_preparing" translatable="false">Preparing the image…</string>
+    <string name="clipsync_file_saved" translatable="false">File received: %1$s (saved in Downloads/ClipSync, ready to paste)</string>
+    <string name="clipsync_file_received" translatable="false">File received: %1$s (ready to paste)</string>
 </resources>

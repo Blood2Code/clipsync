@@ -32,21 +32,22 @@ class ProcessTextActivity : Activity() {
     }
 }
 
-/** Share sheet entry (ACTION_SEND, text/plain or an image). */
+/** Share sheet entry (ACTION_SEND: text, an image, or any file). */
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val uri = if (intent.type?.startsWith("image/") == true) streamUri() else null
+        val uri = streamUri()
         if (uri == null) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
             report(Sender.send(this, text))
             finish()
             return
         }
-        // reading, compressing and encrypting a photo takes a moment: not on the main thread
+        // reading, compressing and encrypting takes a moment: not on the main thread
         Toast.makeText(this, getString(R.string.clipsync_image_preparing), Toast.LENGTH_SHORT).show()
+        val isImage = (intent.type ?: contentResolver.getType(uri))?.startsWith("image/") == true
         Thread {
-            val outcome = Sender.sendImage(this, uri)
+            val outcome = if (isImage) Sender.sendImage(this, uri) else Sender.sendFile(this, uri)
             runOnUiThread { report(outcome); finish() }
         }.start()
     }
@@ -69,11 +70,12 @@ class ClipboardSendActivity : Activity() {
         if (!hasFocus || done) return
         done = true
         val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
-        val imageUri = clip?.takeIf { it.itemCount > 0 && it.description.hasMimeType("image/*") }?.getItemAt(0)?.uri
-        if (imageUri != null && !isSensitive(clip.description)) {
+        val itemUri = clip?.takeIf { it.itemCount > 0 && !it.description.hasMimeType("text/*") }?.getItemAt(0)?.uri
+        if (itemUri != null && !isSensitive(clip.description)) {
             Toast.makeText(this, getString(R.string.clipsync_image_preparing), Toast.LENGTH_SHORT).show()
+            val isImage = clip.description.hasMimeType("image/*")
             Thread {
-                val outcome = Sender.sendImage(this, imageUri)
+                val outcome = if (isImage) Sender.sendImage(this, itemUri) else Sender.sendFile(this, itemUri)
                 runOnUiThread { report(outcome); finish() }
             }.start()
             return

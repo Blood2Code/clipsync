@@ -25,6 +25,9 @@ object ClipMarker {
         return clip
     }
 
+    /** A file received from another device, shared through [uri] (a FileProvider URI). */
+    fun newMarkedFileClip(resolver: android.content.ContentResolver, uri: android.net.Uri): ClipData = newMarkedImageClip(resolver, uri)
+
     fun isMarked(description: ClipDescription?): Boolean =
         description?.extras?.getBoolean(EXTRA_RECEIVED, false) == true
 }
