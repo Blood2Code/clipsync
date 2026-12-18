@@ -16,7 +16,7 @@ mod linux;
 #[cfg(all(unix, not(target_os = "macos")))]
 use linux as imp;
 
-pub use imp::{notify, open, prompt, set_autostart, SystemBoard};
+pub use imp::{confirm, notify, open, prompt, set_autostart, SystemBoard};
 
 
 /// The device kind the server records ("mac", "windows", "linux").

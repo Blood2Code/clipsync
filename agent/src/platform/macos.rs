@@ -83,3 +83,17 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 pub fn login_form(_server: &str, _user: &str) -> Option<Option<(String, String, String)>> {
     None // osascript dialogs have a single field: asked one after the other
 }
+
+/// A blocking yes/no question. Anything but an explicit "Yes" (cancel, closed, error) is false.
+pub fn confirm(message: &str) -> bool {
+    Command::new("osascript")
+        .args([
+            "-e", "on run argv",
+            "-e", "button returned of (display dialog (item 1 of argv) with title \"ClipSync\" buttons {\"No\", \"Yes\"} default button \"No\" cancel button \"No\")",
+            "-e", "end run",
+            message,
+        ])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "Yes")
+        .unwrap_or(false)
+}

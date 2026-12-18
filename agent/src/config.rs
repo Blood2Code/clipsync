@@ -17,6 +17,8 @@ pub struct Config {
     pub autostart_initialized: bool,
     /// Mac → phone: send what you copy on this Mac to your other devices. Off until the user enables it.
     pub send_mac_clipboard: bool,
+    /// The one-time question "share this computer's clipboard?" has been answered (the answer is `send_mac_clipboard`).
+    pub share_asked: bool,
 }
 
 impl Default for Config {
@@ -29,6 +31,7 @@ impl Default for Config {
             autostart: true,
             autostart_initialized: false,
             send_mac_clipboard: false,
+            share_asked: false,
         }
     }
 }
