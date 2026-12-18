@@ -438,6 +438,9 @@ impl App {
                 self.cfg.username = username;
                 if !self.cfg.autostart_initialized {
                     self.cfg.autostart_initialized = true;
+                    // first sign-in: sharing starts on, otherwise nothing seems to happen (it is one click in the menu to turn off)
+                    self.cfg.send_mac_clipboard = true;
+                    notify("Signed in. This computer's clipboard is now shared with your other devices (turn it off in the tray menu).");
                     if let Err(e) = set_autostart(self.cfg.autostart) { notify(&format!("Could not enable launch at login: {e}")); }
                 }
                 self.save_cfg();
