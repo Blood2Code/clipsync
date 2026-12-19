@@ -68,6 +68,12 @@ class ClipSyncActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.clipsync_activity)
         title = getString(R.string.clipsync_title)
+        // Android 15 draws apps edge to edge: keep the content out from under the status and navigation bars
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { v, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
         store = Store(this)
         status = findViewById(R.id.clipsync_status)
         detail = findViewById(R.id.clipsync_detail)
