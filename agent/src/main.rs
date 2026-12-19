@@ -94,6 +94,7 @@ enum UserEvent {
     Menu(MenuEvent),
     Sync(Event),
     LoggedIn { token: String, account_key: Key, group_key: Key, group_name: String, server_url: String, username: String },
+    DeepLink(String),
     Info(String),
     ShareAnswer(bool),
     ServerUrl(String),
@@ -115,6 +116,8 @@ struct App {
     watch_stop: Option<watch::Sender<bool>>,
     tray: Option<TrayIcon>,
     qr_dir: Option<PathBuf>,
+    /// started by a clipsync:// link: do not also open the password form
+    link_pending: bool,
 }
 
 impl App {
@@ -232,7 +235,8 @@ impl App {
             let _ = menu.append(&item("web", "Open web", true));
             let _ = menu.append(&item("qr", "Pair phone (show QR)…", true));
         } else {
-            let _ = menu.append(&item("login", "Sign in…", true));
+            let _ = menu.append(&item("browser", "Sign in with browser…", true));
+            let _ = menu.append(&item("login", "Sign in with password…", true));
         }
 
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -298,6 +302,41 @@ impl App {
         });
     }
 
+    /// A `clipsync://pair?...` link from the web page. Anything on the internet can make the browser open such a link,
+    /// so the user is asked first, naming the server; "No" and any failure change nothing.
+    fn deep_link_flow(&self, url: String) {
+        let (server, code, account_key) = match pairing::parse_pair_uri(&url) {
+            Ok(t) => t,
+            Err(e) => return notify(&format!("Sign-in link rejected: {e}")),
+        };
+        let proxy = self.proxy.clone();
+        let handle = self.rt.handle().clone();
+        let replacing = self.signed_in();
+        std::thread::spawn(move || {
+            let host = server.split("://").nth(1).unwrap_or(&server).to_string();
+            let question = format!(
+                "Sign in this computer to ClipSync on {host}?{}\n\nOnly continue if you just clicked \"Connect desktop app\" on that site.",
+                if replacing { "\n\nThis replaces the account it is signed in to now." } else { "" }
+            );
+            if !platform::confirm(&question) {
+                return;
+            }
+            let device = platform::device_name();
+            match handle.block_on(auth::pair(&server, &code, account_key, &device)) {
+                Ok((s, username)) => match store_credentials(&s.token, &s.account_key, &s.group_key) {
+                    Ok(()) => {
+                        let _ = proxy.send_event(UserEvent::LoggedIn {
+                            token: s.token, account_key: s.account_key, group_key: s.group_key, group_name: s.group_name,
+                            server_url: server, username,
+                        });
+                    }
+                    Err(e) => { let _ = proxy.send_event(UserEvent::Info(format!("Could not save to the {}: {e}", platform::SECRET_STORE))); }
+                },
+                Err(e) => { let _ = proxy.send_event(UserEvent::Info(format!("Sign-in failed: {e}"))); }
+            }
+        });
+    }
+
     fn show_qr(&mut self) {
         let (Some(token), Some(key)) = (self.token.clone(), self.account_key) else { return };
         let server = self.cfg.server_url.clone();
@@ -338,6 +377,10 @@ impl App {
         match id {
             "quit" => { self.stop_sync(); self.cleanup(); *cf = ControlFlow::Exit; }
             "login" => self.login_flow(),
+            "browser" => {
+                let server = if self.cfg.server_url.is_empty() { "https://clipboard.joinlab.uz".to_string() } else { self.cfg.server_url.clone() };
+                open(&format!("{server}/?connect=desktop"));
+            }
             "pause" => {
                 self.cfg.paused = !self.cfg.paused;
                 self.save_cfg();
@@ -453,6 +496,7 @@ impl App {
                     });
                 }
             }
+            UserEvent::DeepLink(url) => self.deep_link_flow(url),
             UserEvent::ShareAnswer(yes) => {
                 self.cfg.share_asked = true;
                 self.cfg.send_mac_clipboard = yes;
@@ -491,12 +535,29 @@ fn create_private_dir(dir: &PathBuf) -> Result<(), String> {
 }
 
 fn main() {
+    // a clipsync:// link (the OS starts a second copy for it): give it to the running copy and leave
+    let pending_link = clipsync_agent::deeplink::url_from_args(std::env::args());
+    let link_pending = pending_link.is_some();
+    if let Some(url) = &pending_link {
+        if clipsync_agent::deeplink::forward(url) {
+            return;
+        }
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().expect("tokio runtime");
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     event_loop.set_activation_policy(ActivationPolicy::Accessory); // menu bar only, no Dock icon
     let proxy = event_loop.create_proxy();
+
+    clipsync_agent::deeplink::register();
+    {
+        let link_proxy = proxy.clone();
+        clipsync_agent::deeplink::listen(move |url| { let _ = link_proxy.send_event(UserEvent::DeepLink(url)); });
+    }
+    if let Some(url) = pending_link {
+        let _ = proxy.send_event(UserEvent::DeepLink(url));
+    }
 
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |e| { let _ = menu_proxy.send_event(UserEvent::Menu(e)); })));
@@ -516,6 +577,7 @@ fn main() {
         watch_stop: None,
         tray: None,
         qr_dir: None,
+        link_pending,
     };
 
     event_loop.run(move |event, _, cf| {
@@ -531,7 +593,7 @@ fn main() {
                     .build()
                     .map_err(|e| eprintln!("tray error: {e}"))
                     .ok();
-                if app.signed_in() { app.start_sync(); } else { app.login_flow(); }
+                if app.signed_in() { app.start_sync(); } else if !app.link_pending { app.login_flow(); }
                 app.refresh();
             }
             TaoEvent::UserEvent(ev) => app.on_event(ev, cf),
