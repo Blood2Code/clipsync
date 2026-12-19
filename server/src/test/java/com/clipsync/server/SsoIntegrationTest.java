@@ -96,6 +96,12 @@ class SsoIntegrationTest extends ApiTestSupport {
     }
 
     @Test
+    void theSsoNameSpaceCannotBeSquatted() throws Exception {
+        Map<String, Object> body = new java.util.HashMap<>(registerBody("uzd-abcdef123456", "correct-horse-battery"));
+        assertThat(call("POST", "/api/auth/register", null, body).status()).isEqualTo(400);
+    }
+
+    @Test
     void forgedStateAndTicketAreRefused() throws Exception {
         assertThat(call("POST", "/api/auth/sso/exchange", null, Map.of("code", "abc", "state", "forged.state")).status()).isEqualTo(401);
         Map<String, Object> body = new java.util.HashMap<>(registerBody("x", "correct-horse-battery"));

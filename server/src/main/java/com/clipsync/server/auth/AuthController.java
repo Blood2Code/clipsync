@@ -104,6 +104,9 @@ public class AuthController {
             throw new ApiException(HttpStatus.FORBIDDEN, "registration_disabled", "registration is disabled on this server");
         }
         limiter.check("register:" + http.getRemoteAddr());
+        if (req.username().startsWith("uzd-")) { // the SSO namespace: nobody can squat a name an SSO account will get
+            throw new ApiException(HttpStatus.BAD_REQUEST, "username_reserved", "usernames starting with uzd- are reserved");
+        }
         KeyFormat.base64Url(req.salt(), 16, "salt");
         KeyFormat.base64Url(req.authKey(), 32, "authKey");
         KeyFormat.wrappedKey(req.wrappedAccountKey(), "wrappedAccountKey");
