@@ -11,26 +11,37 @@
 </head>
 <body>
   <header>
-    <h1>ClipSync</h1>
+    <h1><span class="logo" aria-hidden="true"></span>ClipSync</h1>
     <span id="status" class="bad">offline</span>
   </header>
   <p id="error" role="alert" hidden></p>
   <p id="busy" class="hint" hidden></p>
 
-  <section id="login" hidden>
-    <div class="tabs">
-      <button id="tabIn" type="button" class="tab active">Sign in</button>
-      <button id="tabUp" type="button" class="tab">Create account</button>
+  <section id="login" class="landing" hidden>
+    <div class="hero">
+      <h2 class="tagline">Your clipboard, on every device.</h2>
+      <p class="lead">Copy on one device, paste on another. Text, images and files, end-to-end encrypted: the server only ever sees ciphertext.</p>
+      <ul class="points">
+        <li><b>Private by design.</b> Your key is made from your password on your device and never leaves it.</li>
+        <li><b>Everywhere.</b> Mac, Windows, Linux, Android and this web page.</li>
+        <li><b>Files too.</b> Up to 25 MB, kept for 24 hours.</li>
+      </ul>
     </div>
-    <p id="ssoRow"><button id="ssoBtn" type="button" hidden>Sign in with UzDevid ID</button></p>
-    <p id="ssoNote" class="hint" hidden></p>
-    <form id="loginForm">
-      <label>Username <input id="username" autocomplete="username" required></label>
-      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
-      <label id="confirmRow" hidden>Repeat password <input id="password2" type="password" autocomplete="new-password"></label>
-      <p id="pwHint" class="hint" hidden>Your password also protects your clips: they are encrypted with a key made from it, and the server never sees it. Use at least 12 characters. If you forget it, old clips cannot be recovered.</p>
-      <button id="submit" type="submit">Sign in</button>
-    </form>
+    <div class="auth card">
+      <div class="tabs">
+        <button id="tabIn" type="button" class="tab active">Sign in</button>
+        <button id="tabUp" type="button" class="tab">Create account</button>
+      </div>
+      <button id="ssoBtn" type="button" class="sso" hidden>Continue with UzDevid ID</button>
+      <p id="ssoNote" class="hint" hidden></p>
+      <form id="loginForm">
+        <label>Username <input id="username" autocomplete="username" required></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+        <label id="confirmRow" hidden>Repeat password <input id="password2" type="password" autocomplete="new-password"></label>
+        <p id="pwHint" class="hint" hidden>Your password also protects your clips: they are encrypted with a key made from it, and the server never sees it. Use at least 12 characters. If you forget it, old clips cannot be recovered.</p>
+        <button id="submit" type="submit">Sign in</button>
+      </form>
+    </div>
   </section>
 
   <section id="main" hidden>
