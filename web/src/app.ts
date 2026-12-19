@@ -481,6 +481,56 @@ async function completeLogin(tok: string, accountKey: Uint8Array<ArrayBuffer>): 
   connect();
 }
 
+// ---- UzDevid ID (SSO): it says who you are; the encryption secret is still chosen and kept by you ----
+let sso: { ticket: string; linked: boolean; username: string } | null = null;
+const LS_SSO_STATE = 'clipsync.sso.state';
+
+async function startSso(): Promise<void> {
+  showError('');
+  const res = await api('GET', '/api/auth/sso/start');
+  if (!res.ok) return showError(await errorText(res));
+  const { url, state } = await res.json();
+  sessionStorage.setItem(LS_SSO_STATE, state);
+  location.href = url;
+}
+
+/** Back from UzDevid ID at /auth-callback?code=...&state=... */
+async function finishSso(): Promise<void> {
+  const q = new URLSearchParams(location.search);
+  history.replaceState(null, '', '/');
+  const state = q.get('state');
+  const code = q.get('code');
+  const expected = sessionStorage.getItem(LS_SSO_STATE);
+  sessionStorage.removeItem(LS_SSO_STATE);
+  if (!code || !state || state !== expected) return showError('The UzDevid ID sign-in could not be verified. Please try again.');
+  busy('Checking with UzDevid ID…');
+  try {
+    const res = await api('POST', '/api/auth/sso/exchange', { code, state });
+    if (!res.ok) return showError(await errorText(res));
+    const j = await res.json();
+    sso = { ticket: j.ticket, linked: j.linked, username: j.username ?? '' };
+    $('ssoBtn').hidden = true;
+    $('tabIn').hidden = true;
+    $('tabUp').hidden = true;
+    if (sso.linked) {
+      input('username').value = sso.username;
+      input('username').readOnly = true;
+      setMode(false);
+      $('ssoNote').textContent = `Signed in with UzDevid ID. Enter your ClipSync secret (the one you chose the first time).`;
+    } else {
+      input('username').closest('label')!.hidden = true;
+      input('username').required = false;
+      setMode(true);
+      $('pwHint').hidden = false;
+      $('submit').textContent = 'Set secret and continue';
+      $('ssoNote').textContent = 'Choose a secret for encrypting your clips (at least 12 characters). It is never sent to the server. If you forget it your old clips cannot be recovered, and UzDevid ID cannot reset it.';
+    }
+    $('ssoNote').hidden = false;
+  } finally {
+    busy('');
+  }
+}
+
 async function submitLogin(): Promise<void> {
   showError('');
   const username = input('username').value.trim();
@@ -494,7 +544,9 @@ async function submitLogin(): Promise<void> {
   try {
     if (signingUp) {
       const acc = await newAccount(password);
-      const res = await api('POST', '/api/auth/register', { username, ...acc.body, deviceName: 'Web browser', kind: 'web' });
+      const res = sso
+        ? await api('POST', '/api/auth/sso/register', { ticket: sso.ticket, ...acc.body, deviceName: 'Web browser', kind: 'web' })
+        : await api('POST', '/api/auth/register', { username, ...acc.body, deviceName: 'Web browser', kind: 'web' });
       if (!res.ok) return showError(await errorText(res));
       await completeLogin((await res.json()).token, acc.accountKey);
     } else {
@@ -553,6 +605,9 @@ async function init(): Promise<void> {
   setupDrop();
   $('loginForm').addEventListener('submit', (e) => { e.preventDefault(); void submitLogin(); });
   $('tabIn').addEventListener('click', () => setMode(false));
+  $('ssoBtn').addEventListener('click', () => { void startSso(); });
+  void api('GET', '/api/auth/sso/config').then(async (r) => { if (r.ok && (await r.json()).enabled) $('ssoBtn').hidden = false; });
+  if (location.pathname === '/auth-callback') void finishSso();
   $('tabUp').addEventListener('click', () => setMode(true));
   $('pairBtn').addEventListener('click', () => { void showPairingQr(); });
   $('desktopBtn').addEventListener('click', () => { void connectDesktop(); });

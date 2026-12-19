@@ -32,6 +32,27 @@ public class UserRepository {
         }
     }
 
+    /** An account created through SSO. @return false if the username or the SSO identity is already used */
+    public boolean insertSso(UUID id, String username, String authHash, String salt, String wrappedAccountKey, String ssoSubject) {
+        try {
+            return jdbc.sql("""
+                    INSERT INTO users (id, username, password_hash, kdf_salt, wrapped_account_key, created_at, sso_subject)
+                    SELECT :id, :u, :p, :salt, :wak, :now, :sub
+                    WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = :u OR sso_subject = :sub)
+                    """)
+                    .param("id", id).param("u", username).param("p", authHash).param("salt", salt)
+                    .param("wak", wrappedAccountKey).param("now", OffsetDateTime.now()).param("sub", ssoSubject)
+                    .update() == 1;
+        } catch (org.springframework.dao.DuplicateKeyException race) {
+            return false;
+        }
+    }
+
+    public Optional<User> findBySsoSubject(String subject) {
+        return jdbc.sql("SELECT id, username, password_hash, kdf_salt, wrapped_account_key FROM users WHERE sso_subject = :s")
+                .param("s", subject).query(this::map).optional();
+    }
+
     public Optional<User> findByUsername(String username) {
         return jdbc.sql("SELECT id, username, password_hash, kdf_salt, wrapped_account_key FROM users WHERE username = :u")
                 .param("u", username).query(this::map).optional();

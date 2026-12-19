@@ -30,6 +30,9 @@ services:
       HISTORY_LIMIT: ${HISTORY_LIMIT:-50}
       RETENTION: ${RETENTION:-24h}
       FORWARD_HEADERS_STRATEGY: ${FORWARD_HEADERS_STRATEGY:-none}
+      CLIPSYNC_SSO_CLIENT_ID: ${SSO_CLIENT_ID:-}
+      CLIPSYNC_SSO_CLIENT_SECRET: ${SSO_CLIENT_SECRET:-}
+      CLIPSYNC_SSO_REDIRECT_URI: ${SSO_REDIRECT_URI:-https://clipboard.joinlab.uz/auth-callback}
     volumes:
       - blobs:/data/blobs
     ports:
