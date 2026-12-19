@@ -518,6 +518,9 @@ impl App {
                     self.account_key = None;
                     self.history.clear();
                     self.cfg.server_url = u;
+                    // another server means another account: ask again about sharing this computer's clipboard
+                    self.cfg.share_asked = false;
+                    self.cfg.send_mac_clipboard = false;
                     self.save_cfg();
                     self.login_flow();
                 }
