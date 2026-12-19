@@ -7,7 +7,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.EditText
 import android.widget.Switch
 import android.widget.TextView
@@ -15,6 +17,11 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.clipsync.core.Api
+import com.clipsync.core.Blob
+import com.clipsync.core.Crypto
+import com.clipsync.core.FileNames
+import com.clipsync.core.SendOutcome
+import com.clipsync.core.Sender
 import com.clipsync.core.PairingUri
 import com.clipsync.core.Session
 import com.clipsync.core.Store
@@ -36,6 +43,17 @@ class ClipSyncActivity : ComponentActivity() {
     private lateinit var password: EditText
     private lateinit var signIn: Button
     private lateinit var receive: Switch
+    private var tab = 0 // 0 = home, 1 = settings
+
+    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            toast(getString(R.string.clipsync_image_preparing))
+            io.execute {
+                val outcome = Sender.sendFile(this, uri)
+                runOnUiThread { toast(if (outcome is SendOutcome.Rejected) outcome.reason else getString(R.string.clipsync_toast_sent)); loadRecent() }
+            }
+        }
+    }
     private val io = Executors.newSingleThreadExecutor()
 
     private val scanner = registerForActivityResult(ScanContract()) { result ->
@@ -73,7 +91,20 @@ class ClipSyncActivity : ComponentActivity() {
                 else -> { store.receiveEnabled = false; ReceiveService.stop(this) }
             }
         }
-        findViewById<Button>(R.id.clipsync_battery).setOnClickListener {
+        findViewById<View>(R.id.cs_tab_home).setOnClickListener { tab = 0; showPages() }
+        findViewById<View>(R.id.cs_tab_settings).setOnClickListener { tab = 1; showPages() }
+        findViewById<Button>(R.id.cs_send_file).setOnClickListener { filePicker.launch(arrayOf("*/*")) }
+        findViewById<Button>(R.id.cs_send_clip).setOnClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = cm.primaryClip
+            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString().orEmpty() else ""
+            if (text.isEmpty()) toast(getString(R.string.clipsync_err_clipboard_empty))
+            else io.execute {
+                val outcome = Sender.send(this, text)
+                runOnUiThread { toast(if (outcome is SendOutcome.Rejected) outcome.reason else getString(R.string.clipsync_toast_sent)); loadRecent() }
+            }
+        }
+        findViewById<View>(R.id.clipsync_battery).setOnClickListener {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
 
@@ -93,6 +124,7 @@ class ClipSyncActivity : ComponentActivity() {
             receive.isChecked = false
             toast(getString(R.string.clipsync_unpaired))
             refresh()
+            showPages()
         }
         enable.setOnCheckedChangeListener { button, checked ->
             if (checked && !store.isPaired()) {
@@ -113,6 +145,74 @@ class ClipSyncActivity : ComponentActivity() {
         receive.isChecked = store.receiveEnabled
         startReceiving() // the system may have stopped the service while the app was away
         refresh()
+        showPages()
+    }
+
+    /** Signed out: only the sign-in form. Signed in: Home or Settings with the tab bar. */
+    private fun showPages() {
+        val paired = store.isPaired()
+        findViewById<View>(R.id.cs_signin_page).visibility = if (paired) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.cs_home_page).visibility = if (paired && tab == 0) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.cs_settings_page).visibility = if (paired && tab == 1) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.cs_tabs).visibility = if (paired) View.VISIBLE else View.GONE
+        val on = 0xFF0F62D6.toInt()
+        val off = 0xFF5B6472.toInt()
+        findViewById<TextView>(R.id.cs_tab_home).setTextColor(if (tab == 0) on else off)
+        findViewById<TextView>(R.id.cs_tab_settings).setTextColor(if (tab == 1) on else off)
+        findViewById<TextView>(R.id.cs_account).text = "${store.username}\n${store.groupName.takeIf { it.isNotEmpty() }?.let { getString(R.string.clipsync_group, it) }.orEmpty()} · ${store.serverUrl.removePrefix("https://")}"
+        if (paired && tab == 0) loadRecent()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Newest clips of the group, decrypted here: text, image and file announcements as small cards. */
+    private fun loadRecent() {
+        val key = store.key() ?: return
+        val url = store.serverUrl
+        val token = store.token() ?: return
+        io.execute {
+            val clips = runCatching { Api.listClips(url, token, 15) }.getOrNull()
+            val rows = clips?.mapNotNull { c ->
+                val text = runCatching { Crypto.decrypt(key, c.payload) }.getOrNull() ?: return@mapNotNull null
+                val image = Blob.parseImageMeta(text)
+                val file = if (image == null) Blob.parseFileMeta(text) else null
+                when {
+                    image != null -> Triple(getString(R.string.clipsync_image_item, "${image.w}×${image.h}"), "", null as String?)
+                    file != null -> Triple(FileNames.safe(file.name), getString(R.string.clipsync_file_item, "%.1f MB".format(file.size / 1048576.0)), null as String?)
+                    else -> Triple(text.lineSequence().firstOrNull().orEmpty().take(80).ifEmpty { "…" }, getString(R.string.clipsync_text_item), text)
+                }
+            }
+            runOnUiThread { renderRecent(rows) }
+        }
+    }
+
+    private fun renderRecent(rows: List<Triple<String, String, String?>>?) {
+        val box = findViewById<LinearLayout>(R.id.cs_recent)
+        box.removeAllViews()
+        if (rows.isNullOrEmpty()) {
+            box.addView(TextView(this).apply { text = getString(R.string.clipsync_recent_empty); setTextColor(0xFF5B6472.toInt()); textSize = 14f })
+            return
+        }
+        for ((title, sub, copyText) in rows) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setBackgroundResource(R.drawable.cs_card)
+                (layoutParams ?: LinearLayout.LayoutParams(-1, -2)).also { layoutParams = it }
+                (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(10)
+                if (copyText != null) {
+                    isClickable = true
+                    setOnClickListener {
+                        (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("ClipSync", copyText))
+                        toast(getString(R.string.clipsync_copied))
+                    }
+                }
+            }
+            card.addView(TextView(this).apply { text = title; textSize = 15f; setTypeface(typeface, android.graphics.Typeface.BOLD); setTextColor(0xFF14181F.toInt()); maxLines = 2 })
+            if (sub.isNotEmpty()) card.addView(TextView(this).apply { text = sub; textSize = 13f; setTextColor(0xFF5B6472.toInt()) })
+            box.addView(card)
+        }
     }
 
     private fun startReceiving() {
@@ -174,8 +274,10 @@ class ClipSyncActivity : ComponentActivity() {
             password.setText("")
             toast(getString(R.string.clipsync_paired))
             startReceiving()
+            tab = 0
         }.onFailure { toast(it.message ?: "") }
         refresh()
+        showPages()
     }
 
     private fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL} (keyboard)".take(100)

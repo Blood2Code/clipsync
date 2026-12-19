@@ -1,57 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fillViewport="true">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="#F2F4F7">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
 
-        <TextView android:id="@+id/clipsync_intro" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_intro" android:textSize="14sp" />
+        <!-- signed out -->
+        <ScrollView android:id="@+id/cs_signin_page" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp" android:paddingTop="48dp">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_signin_title" android:textSize="28sp" android:textStyle="bold" android:textColor="#14181F" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/clipsync_signin_intro" android:textSize="15sp" android:textColor="#4A5362" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:text="@string/clipsync_username" android:textSize="13sp" android:textStyle="bold" android:textColor="#3B4452" />
+                <EditText android:id="@+id/clipsync_username" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/cs_field" android:paddingHorizontal="14dp" android:textColor="#14181F" android:autofillHints="username" android:inputType="textNoSuggestions" android:importantForAutofill="yes" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:text="@string/clipsync_password" android:textSize="13sp" android:textStyle="bold" android:textColor="#3B4452" />
+                <EditText android:id="@+id/clipsync_password" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="6dp" android:background="@drawable/cs_field" android:paddingHorizontal="14dp" android:textColor="#14181F" android:autofillHints="password" android:inputType="textPassword" />
+                <Button android:id="@+id/clipsync_signin" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="22dp" android:background="@drawable/cs_primary" android:text="@string/clipsync_signin" android:textColor="#FFFFFF" android:textSize="17sp" android:textStyle="bold" android:textAllCaps="false" />
+                <Button android:id="@+id/clipsync_scan" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="12dp" android:background="@drawable/cs_secondary" android:text="@string/clipsync_scan" android:textColor="#14181F" android:textSize="16sp" android:textAllCaps="false" />
+                <TextView android:id="@+id/cs_signin_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:gravity="center" android:textSize="13sp" android:textColor="#5B6472" />
+                <EditText android:id="@+id/clipsync_server" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:background="@drawable/cs_field" android:paddingHorizontal="14dp" android:textColor="#5B6472" android:textSize="13sp" android:autofillHints="url" android:inputType="textUri" />
+            </LinearLayout>
+        </ScrollView>
 
-        <TextView android:id="@+id/clipsync_status" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="16dp" android:textSize="18sp" android:textStyle="bold" />
+        <!-- home -->
+        <ScrollView android:id="@+id/cs_home_page" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp" android:paddingTop="40dp">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_title" android:textSize="28sp" android:textStyle="bold" android:textColor="#14181F" />
+                <LinearLayout android:id="@+id/cs_status_card" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:orientation="vertical" android:padding="16dp" android:background="@drawable/cs_card">
+                    <TextView android:id="@+id/clipsync_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="16sp" android:textStyle="bold" android:textColor="#14181F" />
+                    <TextView android:id="@+id/clipsync_detail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textSize="14sp" android:textColor="#4A5362" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
+                    <Button android:id="@+id/cs_send_clip" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:background="@drawable/cs_primary" android:text="@string/clipsync_send_clip_btn" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" android:textAllCaps="false" />
+                    <Button android:id="@+id/cs_send_file" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:layout_marginStart="10dp" android:background="@drawable/cs_secondary" android:text="@string/clipsync_send_file_btn" android:textColor="#14181F" android:textSize="15sp" android:textStyle="bold" android:textAllCaps="false" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:orientation="horizontal">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_recent" android:textSize="17sp" android:textStyle="bold" android:textColor="#14181F" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="end" android:text="@string/clipsync_recent_sub" android:textSize="13sp" android:textColor="#5B6472" />
+                </LinearLayout>
+                <LinearLayout android:id="@+id/cs_recent" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
+            </LinearLayout>
+        </ScrollView>
 
-        <TextView android:id="@+id/clipsync_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="6dp" android:textSize="14sp" />
+        <!-- settings -->
+        <ScrollView android:id="@+id/cs_settings_page" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp" android:paddingTop="40dp">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_tab_settings" android:textSize="28sp" android:textStyle="bold" android:textColor="#14181F" />
+                <TextView style="@style/cs_section" android:text="@string/clipsync_sec_sharing" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">
+                    <Switch android:id="@+id/clipsync_enable" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="56dp" android:padding="16dp" android:text="@string/clipsync_set_send" android:textSize="16sp" android:textColor="#14181F" />
+                    <TextView style="@style/cs_hint" android:text="@string/clipsync_set_send_sub" />
+                    <Switch android:id="@+id/clipsync_receive" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="56dp" android:padding="16dp" android:text="@string/clipsync_set_receive" android:textSize="16sp" android:textColor="#14181F" />
+                    <TextView style="@style/cs_hint" android:text="@string/clipsync_set_receive_sub" />
+                </LinearLayout>
+                <TextView style="@style/cs_section" android:text="@string/clipsync_sec_phone" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">
+                    <LinearLayout android:id="@+id/clipsync_battery" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="56dp" android:orientation="vertical" android:padding="16dp" android:clickable="true" android:focusable="true">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_set_battery" android:textSize="16sp" android:textColor="#14181F" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/clipsync_set_battery_sub" android:textSize="13sp" android:textColor="#5B6472" />
+                    </LinearLayout>
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:text="@string/clipsync_set_maxkb" android:textSize="16sp" android:textColor="#14181F" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:padding="12dp">
+                        <EditText android:id="@+id/clipsync_max_kb" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:background="@drawable/cs_field" android:paddingHorizontal="14dp" android:textColor="#14181F" android:autofillHints="none" android:inputType="number" />
+                        <Button android:id="@+id/clipsync_save" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="10dp" android:background="@drawable/cs_secondary" android:paddingHorizontal="20dp" android:text="@string/clipsync_save" android:textColor="#14181F" android:textAllCaps="false" />
+                    </LinearLayout>
+                </LinearLayout>
+                <TextView style="@style/cs_section" android:text="@string/clipsync_sec_account" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">
+                    <TextView android:id="@+id/cs_account" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="16dp" android:textSize="15sp" android:textColor="#14181F" />
+                    <Button android:id="@+id/clipsync_unpair" android:layout_width="match_parent" android:layout_height="52dp" android:background="@null" android:gravity="start|center_vertical" android:paddingHorizontal="16dp" android:text="@string/clipsync_unpair" android:textColor="#B3261E" android:textSize="16sp" android:textStyle="bold" android:textAllCaps="false" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 
-        <Switch android:id="@+id/clipsync_enable" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="16dp" android:text="@string/clipsync_enable" />
-
-        <Switch android:id="@+id/clipsync_receive" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" android:text="@string/clipsync_recv_switch" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_recv_help" android:textSize="12sp" />
-        <Button android:id="@+id/clipsync_battery" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_recv_battery" />
-
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" android:text="@string/clipsync_server_label" />
-        <EditText android:id="@+id/clipsync_server" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:autofillHints="url" android:inputType="textUri" />
-        <EditText android:id="@+id/clipsync_username" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:autofillHints="username" android:hint="@string/clipsync_username" android:inputType="textNoSuggestions" />
-        <EditText android:id="@+id/clipsync_password" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:autofillHints="password" android:hint="@string/clipsync_password" android:inputType="textPassword" />
-        <Button android:id="@+id/clipsync_signin" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_signin" />
-
-        <Button android:id="@+id/clipsync_scan" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" android:text="@string/clipsync_scan" />
-
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" android:text="@string/clipsync_max_kb" />
-        <EditText android:id="@+id/clipsync_max_kb" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:autofillHints="none" android:inputType="number" />
-
-        <Button android:id="@+id/clipsync_save" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_save" />
-
-        <Button android:id="@+id/clipsync_unpair" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:text="@string/clipsync_unpair" />
+    <!-- tab bar, only when signed in -->
+    <LinearLayout android:id="@+id/cs_tabs" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:background="#FFFFFF" android:visibility="gone">
+        <TextView android:id="@+id/cs_tab_home" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:gravity="center" android:text="@string/clipsync_tab_home" android:textSize="14sp" android:textStyle="bold" android:clickable="true" android:focusable="true" />
+        <TextView android:id="@+id/cs_tab_settings" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:gravity="center" android:text="@string/clipsync_tab_settings" android:textSize="14sp" android:textStyle="bold" android:clickable="true" android:focusable="true" />
     </LinearLayout>
-</ScrollView>
+</LinearLayout>
