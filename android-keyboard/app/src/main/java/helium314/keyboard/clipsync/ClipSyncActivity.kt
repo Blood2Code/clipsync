@@ -97,6 +97,10 @@ class ClipSyncActivity : ComponentActivity() {
         findViewById<Button>(R.id.cs_send_clip).setOnClickListener {
             val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
             val clip = cm.primaryClip
+            val extras = clip?.description?.extras
+            val sensitive = extras != null && (extras.getBoolean("android.content.extra.IS_SENSITIVE", false) ||
+                (Build.VERSION.SDK_INT >= 33 && extras.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false)))
+            if (sensitive) return@setOnClickListener toast(getString(R.string.clipsync_err_sensitive))
             val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString().orEmpty() else ""
             if (text.isEmpty()) toast(getString(R.string.clipsync_err_clipboard_empty))
             else io.execute {
@@ -204,7 +208,7 @@ class ClipSyncActivity : ComponentActivity() {
                     isClickable = true
                     setOnClickListener {
                         (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                            .setPrimaryClip(android.content.ClipData.newPlainText("ClipSync", copyText))
+                            .setPrimaryClip(com.clipsync.core.ClipMarker.newMarkedClip(copyText))
                         toast(getString(R.string.clipsync_copied))
                     }
                 }
