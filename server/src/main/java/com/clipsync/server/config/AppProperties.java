@@ -22,5 +22,12 @@ public record AppProperties(
         /** Total encrypted blob bytes one group may hold at a time. */
         @DefaultValue("268435456") long groupBlobQuotaBytes,
         /** Total encrypted blob bytes one account may hold across all its groups. */
-        @DefaultValue("536870912") long userBlobQuotaBytes) {
+        @DefaultValue("536870912") long userBlobQuotaBytes,
+        /** UzDevid ID single sign-on. Off unless the client id and secret are set. */
+        @DefaultValue("") String ssoClientId,
+        @DefaultValue("") String ssoClientSecret,
+        @DefaultValue("https://clipboard.joinlab.uz/auth-callback") String ssoRedirectUri,
+        @DefaultValue("https://auth.uzdevid.com/") String ssoAuthorizationEndpoint,
+        @DefaultValue("https://api.uzdevid.com/id/auth/oauth/token") String ssoTokenEndpoint) {
+    public boolean ssoEnabled() { return !ssoClientId.isBlank() && !ssoClientSecret.isBlank(); }
 }
