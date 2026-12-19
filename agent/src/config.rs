@@ -79,23 +79,37 @@ impl Config {
     }
 }
 
-/// Accepts https:// anywhere and http:// only for loopback (local testing). Returns the URL without trailing slash.
+/// Accepts https:// anywhere and http:// only for loopback (local testing). Parsed with a real URL parser; no user
+/// name, password, query, fragment, path, spaces or control characters. Returns the origin without trailing slash.
 pub fn normalize_server_url(input: &str) -> Result<String, String> {
-    let s = input.trim().trim_end_matches('/');
-    let (scheme, rest) = s
-        .split_once("://")
-        .ok_or("URL must start with https:// (or http://localhost for local tests)")?;
-    let host = rest.split(['/', ':']).next().unwrap_or("");
-    if host.is_empty() {
-        return Err("URL has no host".into());
+    let s = input.trim();
+    if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("the URL contains spaces or control characters".into());
     }
-    match scheme {
+    let u = reqwest::Url::parse(s).map_err(|_| "URL must start with https:// (or http://localhost for local tests)".to_string())?;
+    let host = u.host_str().filter(|h| !h.is_empty()).ok_or("URL has no host")?;
+    if !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() || !matches!(u.path(), "" | "/") {
+        return Err("the URL must be just the server address, e.g. https://clipboard.example.com".into());
+    }
+    match u.scheme() {
         "https" => {}
         "http" if matches!(host, "localhost" | "127.0.0.1" | "[::1]") => {}
         "http" => return Err("plain http is only allowed for localhost; use https://".into()),
         _ => return Err("URL must start with https://".into()),
     }
-    Ok(s.to_string())
+    Ok(u.origin().ascii_serialization())
+}
+
+/// What to show a person for a server: the parsed host (punycode for look-alike letters) and port.
+pub fn display_host(server_url: &str) -> String {
+    reqwest::Url::parse(server_url)
+        .ok()
+        .map(|u| match (u.host_str(), u.port()) {
+            (Some(h), Some(p)) => format!("{h}:{p}"),
+            (Some(h), None) => h.to_string(),
+            _ => "?".into(),
+        })
+        .unwrap_or_else(|| "?".into())
 }
 
 /// http(s)://host -> ws(s)://host/ws
@@ -123,6 +137,10 @@ mod tests {
         assert!(normalize_server_url("clip.example.com").is_err());
         assert!(normalize_server_url("ftp://x").is_err());
         assert!(normalize_server_url("https://").is_err());
+        assert!(normalize_server_url("https://good.example@evil.example").is_err());
+        assert!(normalize_server_url("https://a.example/path?x=1").is_err());
+        assert!(normalize_server_url("https://a.example\nb").is_err());
+        assert_eq!(display_host("https://a.example:8443"), "a.example:8443");
     }
 
     #[test]

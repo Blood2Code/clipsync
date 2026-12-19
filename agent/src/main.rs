@@ -313,7 +313,7 @@ impl App {
         let handle = self.rt.handle().clone();
         let replacing = self.signed_in();
         std::thread::spawn(move || {
-            let host = server.split("://").nth(1).unwrap_or(&server).to_string();
+            let host = config::display_host(&server);
             let question = format!(
                 "Sign in this computer to ClipSync on {host}?{}\n\nOnly continue if you just clicked \"Connect desktop app\" on that site.",
                 if replacing { "\n\nThis replaces the account it is signed in to now." } else { "" }
@@ -478,6 +478,12 @@ impl App {
                 self.account_key = Some(account_key);
                 self.key = Some(group_key);
                 self.group_name = group_name;
+                if self.cfg.server_url != server_url || self.cfg.username != username {
+                    // a different account: the earlier answer about sharing this computer's clipboard does not carry over
+                    self.cfg.share_asked = false;
+                    self.cfg.send_mac_clipboard = false;
+                    self.history.clear();
+                }
                 self.cfg.server_url = server_url;
                 self.cfg.username = username;
                 if !self.cfg.autostart_initialized {

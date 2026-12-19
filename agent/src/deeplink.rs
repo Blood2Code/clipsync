@@ -21,7 +21,19 @@ fn ipc_path() -> PathBuf {
     crate::config::data_dir().join("ipc")
 }
 
-/// Give the link to the running copy. True if one took it.
+fn proof(token: &str, nonce: &str, role: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("{token}|{nonce}|{role}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_trimmed(r: &mut impl BufRead) -> Option<String> {
+    let mut l = String::new();
+    r.read_line(&mut l).ok()?;
+    Some(l.trim().to_string())
+}
+
+/// Give the link to the running copy. Both sides prove they know the secret in the private `ipc` file before the link
+/// is sent, so a stranger that merely listens on the port never receives it. True if the running copy took it.
 pub fn forward(url: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(ipc_path()) else { return false };
     let mut lines = text.lines();
@@ -29,11 +41,20 @@ pub fn forward(url: &str) -> bool {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else { return false };
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-    if s.write_all(format!("{token}\n{url}\n").as_bytes()).is_err() {
+    let cnonce = uuid::Uuid::new_v4().to_string();
+    if s.write_all(format!("{cnonce}\n").as_bytes()).is_err() {
         return false;
     }
-    let mut reply = String::new();
-    BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    let Ok(clone) = s.try_clone() else { return false };
+    let mut reader = BufReader::new(clone);
+    let (Some(snonce), Some(server_proof)) = (read_trimmed(&mut reader), read_trimmed(&mut reader)) else { return false };
+    if server_proof != proof(token, &cnonce, "server") {
+        return false; // not the copy that wrote the file
+    }
+    if s.write_all(format!("{}\n{url}\n", proof(token, &snonce, "client")).as_bytes()).is_err() {
+        return false;
+    }
+    read_trimmed(&mut reader).as_deref() == Some("ok")
 }
 
 /// Accept links from second copies. `on_url` is called on a helper thread for every accepted link.
@@ -59,17 +80,19 @@ pub fn listen(on_url: impl Fn(String) + Send + 'static) {
         }
     }
     std::thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
+        for mut conn in listener.incoming().flatten() {
             let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut reader = BufReader::new(conn.take(8192));
-            let (mut got_token, mut url) = (String::new(), String::new());
-            if reader.read_line(&mut got_token).is_err() || reader.read_line(&mut url).is_err() {
+            let Ok(clone) = conn.try_clone() else { continue };
+            let mut reader = BufReader::new(clone.take(8192));
+            let Some(cnonce) = read_trimmed(&mut reader) else { continue };
+            let snonce = uuid::Uuid::new_v4().to_string();
+            if conn.write_all(format!("{snonce}\n{}\n", proof(&token, &cnonce, "server")).as_bytes()).is_err() {
                 continue;
             }
-            let (got_token, url) = (got_token.trim(), url.trim());
-            if got_token == token && url.starts_with(SCHEME_PREFIX) && url.len() <= 4096 {
-                on_url(url.to_string());
-                let _ = reader.into_inner().into_inner().write_all(b"ok\n");
+            let (Some(client_proof), Some(url)) = (read_trimmed(&mut reader), read_trimmed(&mut reader)) else { continue };
+            if client_proof == proof(&token, &snonce, "client") && url.starts_with(SCHEME_PREFIX) && url.len() <= 4096 {
+                on_url(url);
+                let _ = conn.write_all(b"ok\n");
             }
         }
     });
@@ -203,11 +226,11 @@ mod tests {
         listen(move |u| { let _ = tx.send(u); });
         assert!(forward("clipsync://pair?s=x"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "clipsync://pair?s=x");
-        // forged token
+        // a client that does not know the secret gets no further than the challenge
         let text = std::fs::read_to_string(ipc_path()).unwrap();
         let port: u16 = text.lines().next().unwrap().parse().unwrap();
         let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        s.write_all(b"wrong\nclipsync://pair?s=evil\n").unwrap();
+        s.write_all(b"nonce\nwrong\nclipsync://pair?s=evil\n").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
