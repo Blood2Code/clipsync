@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="clipsync_title" translatable="false">ClipSync</string>
-    <string name="clipsync_summary" translatable="false">Copy → Mac (encrypted)</string>
+    <string name="clipsync_summary" translatable="false">Copy between your devices (encrypted)</string>
     <string name="clipsync_intro" translatable="false">Sign in with the same username and password as on the web page. Your password makes the encryption key on this phone; the server never sees it. When automatic sending is on, every text you copy is encrypted and sent to your other devices in the same group. It is off by default. Nothing is sent from password fields, in incognito mode, or when the copied item is marked sensitive. What you type is never sent, only what you copy.</string>
-    <string name="clipsync_enable" translatable="false">Send copied text to my Mac automatically</string>
+    <string name="clipsync_enable" translatable="false">Send what I copy</string>
     <string name="clipsync_scan" translatable="false">Or scan a pairing QR instead</string>
     <string name="clipsync_username" translatable="false">Username</string>
     <string name="clipsync_password" translatable="false">Password</string>
@@ -29,21 +29,62 @@
     <string name="clipsync_saved" translatable="false">Saved</string>
     <string name="clipsync_pair_first" translatable="false">Sign in first</string>
     <string name="clipsync_bad_kb" translatable="false">Enter a whole number of KB, e.g. 700</string>
-    <string name="clipsync_toast_sent" translatable="false">Sent to your Mac</string>
-    <string name="clipsync_send_text" translatable="false">Send to Mac</string>
-    <string name="clipsync_send_clipboard" translatable="false">Send clipboard to Mac</string>
-    <string name="clipsync_recv_switch" translatable="false">Receive clips from the Mac (keeps a connection open)</string>
+    <string name="clipsync_toast_sent" translatable="false">Sent to your other devices</string>
+    <string name="clipsync_send_text" translatable="false">Send to my devices</string>
+    <string name="clipsync_send_clipboard" translatable="false">Send clipboard to my devices</string>
+    <string name="clipsync_recv_switch" translatable="false">Receive from other devices</string>
     <string name="clipsync_recv_battery" translatable="false">Battery settings (allow unrestricted background use)</string>
     <string name="clipsync_recv_help" translatable="false">When on, a persistent notification keeps the app connected in the background and puts text copied on your Mac on this phone\'s clipboard. On Xiaomi/Samsung phones also exclude this app from battery optimisation.</string>
     <string name="clipsync_recv_connecting" translatable="false">Connecting…</string>
-    <string name="clipsync_recv_connected" translatable="false">Waiting for clips from the Mac</string>
+    <string name="clipsync_recv_connected" translatable="false">Waiting for clips</string>
     <string name="clipsync_recv_reconnecting" translatable="false">Reconnecting…</string>
-    <string name="clipsync_recv_channel" translatable="false">Receiving from the Mac</string>
-    <string name="clipsync_recv_last_received" translatable="false">Received from the Mac ✓</string>
+    <string name="clipsync_recv_channel" translatable="false">Receiving clips</string>
+    <string name="clipsync_recv_last_received" translatable="false">Received ✓</string>
     <string name="clipsync_recv_need_pair" translatable="false">Sign in first</string>
     <string name="clipsync_err_clipboard_empty" translatable="false">The clipboard is empty</string>
     <string name="clipsync_err_sensitive" translatable="false">The copied item is marked sensitive, so it was not sent</string>
     <string name="clipsync_image_preparing" translatable="false">Preparing the image…</string>
     <string name="clipsync_file_saved" translatable="false">File received: %1$s (saved in Downloads/ClipSync, ready to paste)</string>
     <string name="clipsync_file_received" translatable="false">File received: %1$s (ready to paste)</string>
+    <string name="clipsync_signin_title" translatable="false">Sign in to ClipSync</string>
+    <string name="clipsync_signin_intro" translatable="false">Use the same username and password as on the web. Your password makes the key on this phone; the server never sees it.</string>
+    <string name="clipsync_tab_home" translatable="false">Home</string>
+    <string name="clipsync_tab_settings" translatable="false">Settings</string>
+    <string name="clipsync_send_clip_btn" translatable="false">Send clipboard</string>
+    <string name="clipsync_send_file_btn" translatable="false">Send a file</string>
+    <string name="clipsync_recent" translatable="false">Recent</string>
+    <string name="clipsync_recent_sub" translatable="false">from all devices</string>
+    <string name="clipsync_recent_empty" translatable="false">Nothing yet. Copy something on another device.</string>
+    <string name="clipsync_sec_sharing" translatable="false">SHARING</string>
+    <string name="clipsync_sec_phone" translatable="false">THIS PHONE</string>
+    <string name="clipsync_sec_account" translatable="false">ACCOUNT</string>
+    <string name="clipsync_set_send" translatable="false">Send what I copy</string>
+    <string name="clipsync_set_send_sub" translatable="false">Texts, images and files go to your other devices</string>
+    <string name="clipsync_set_receive" translatable="false">Receive from other devices</string>
+    <string name="clipsync_set_receive_sub" translatable="false">Keeps a connection open in the background</string>
+    <string name="clipsync_set_battery" translatable="false">Battery: allow background use</string>
+    <string name="clipsync_set_battery_sub" translatable="false">Needed on Xiaomi and Samsung so receiving keeps working</string>
+    <string name="clipsync_set_maxkb" translatable="false">Largest text to send (KB)</string>
+    <string name="clipsync_copied" translatable="false">Copied</string>
+    <string name="clipsync_file_item" translatable="false">File · %1$s</string>
+    <string name="clipsync_image_item" translatable="false">Image · %1$s</string>
+    <string name="clipsync_text_item" translatable="false">Text</string>
+    <string name="clipsync_pick_file" translatable="false">Choose a file to send</string>
+    <style name="cs_section">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">18dp</item>
+        <item name="android:layout_marginBottom">8dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">#5B6472</item>
+    </style>
+    <style name="cs_hint">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textColor">#5B6472</item>
+    </style>
 </resources>
