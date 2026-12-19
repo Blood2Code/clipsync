@@ -30,6 +30,16 @@ pub async fn sign_in(server: &str, username: &str, password: &str, device_name: 
     Ok(SignedIn { token, account_key, group_key, group_name: me.group.name })
 }
 
+/// Sign in with a pairing link from the web page: claim the code, then unwrap the group key with the account key it carries.
+/// Returns the session and the user name.
+pub async fn pair(server: &str, code: &str, account_key: Key, device_name: &str) -> Result<(SignedIn, String), String> {
+    let token = api::claim(server, code, device_name).await.map_err(|e| e.to_string())?;
+    let me = api::me(server, &token).await.map_err(|e| e.to_string())?;
+    let group_key = account::unwrap_key(&account_key, &me.group.wrapped_key)
+        .map_err(|_| "this link does not match your account".to_string())?;
+    Ok((SignedIn { token, account_key, group_key, group_name: me.group.name }, me.username))
+}
+
 /// The key of the group this device belongs to right now (it changes when the device is moved to another group).
 pub async fn fetch_group_key(server: &str, token: &str, account_key: &Key) -> Result<(Key, String), ApiError> {
     let me = api::me(server, token).await?;

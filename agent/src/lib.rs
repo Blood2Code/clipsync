@@ -7,6 +7,7 @@ pub mod auth;
 pub mod blob;
 pub mod config;
 pub mod crypto;
+pub mod deeplink;
 pub mod image;
 pub mod pairing;
 pub mod platform;

@@ -126,6 +126,18 @@ pub async fn me(server: &str, token: &str) -> Result<Me, ApiError> {
     check(res).await?.json().await.map_err(net)
 }
 
+/// Swaps a one-time pairing code for this device's own token.
+pub async fn claim(server: &str, code: &str, device_name: &str) -> Result<String, ApiError> {
+    let res = client()
+        .post(format!("{server}/api/pair/claim"))
+        .json(&json!({"code": code, "deviceName": device_name, "kind": crate::platform::KIND}))
+        .send()
+        .await
+        .map_err(net)?;
+    let body: TokenResponse = check(res).await?.json().await.map_err(net)?;
+    Ok(body.token)
+}
+
 pub async fn pair_start(server: &str, token: &str) -> Result<String, ApiError> {
     let res = client()
         .post(format!("{server}/api/pair/start"))

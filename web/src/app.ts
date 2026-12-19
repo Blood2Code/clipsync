@@ -430,6 +430,25 @@ function drawQr(text: string): void {
   }
 }
 
+/** Opens clipsync://pair?... : the desktop app (if installed) asks the user and signs in. Same one-time code and key as the QR. */
+async function connectDesktop(): Promise<void> {
+  showError('');
+  const key = localStorage.getItem(LS_ACCOUNT_KEY);
+  if (!key) return showError('Sign in with your password on this browser first.');
+  const res = await api('POST', '/api/pair/start');
+  if (!res.ok) return showError(await errorText(res));
+  const { code } = await res.json();
+  location.href = pairUri(location.origin, code, key);
+  $('qrInfo').textContent = 'If nothing happened, install and start the ClipSync desktop app once, then press the button again. The link is one-time and valid for 5 minutes.';
+  $('qrWrap').hidden = false;
+  hideQrCanvasOnly();
+}
+
+function hideQrCanvasOnly(): void {
+  const c = $<HTMLCanvasElement>('qr');
+  c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+}
+
 async function showPairingQr(): Promise<void> {
   showError('');
   const key = localStorage.getItem(LS_ACCOUNT_KEY);
@@ -536,6 +555,7 @@ async function init(): Promise<void> {
   $('tabIn').addEventListener('click', () => setMode(false));
   $('tabUp').addEventListener('click', () => setMode(true));
   $('pairBtn').addEventListener('click', () => { void showPairingQr(); });
+  $('desktopBtn').addEventListener('click', () => { void connectDesktop(); });
   $('logout').addEventListener('click', () => { void api('DELETE', `/api/devices/${me?.deviceId}`).finally(logout); });
 
   $('groupForm').addEventListener('submit', async (e) => {
