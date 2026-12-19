@@ -179,7 +179,7 @@ pub fn login_form(server: &str, user: &str) -> Option<Option<(String, String, St
 /// A blocking yes/no question. Anything but an explicit "Yes" (cancel, closed, no dialog tool) is false.
 pub fn confirm(message: &str) -> bool {
     let ok = |program: &str, args: &[&str]| Command::new(program).args(args).status().ok().map(|s| s.success());
-    ok("zenity", &["--question", "--title=ClipSync", "--ok-label=Yes", "--cancel-label=No", "--text", message])
+    ok("zenity", &["--question", "--no-markup", "--title=ClipSync", "--ok-label=Yes", "--cancel-label=No", "--text", message])
         .or_else(|| ok("kdialog", &["--title", "ClipSync", "--yesno", message]))
         .unwrap_or(false)
 }
