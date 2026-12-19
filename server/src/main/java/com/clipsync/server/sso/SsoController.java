@@ -96,9 +96,18 @@ public class SsoController {
         KeyFormat.base64Url(req.authKey(), 32, "authKey");
         KeyFormat.wrappedKey(req.wrappedAccountKey(), "wrappedAccountKey");
         KeyFormat.wrappedKey(req.wrappedGroupKey(), "wrappedGroupKey");
-        String username = "uzd-" + subject.replace("-", "").substring(0, 12);
+        if (users.findBySsoSubject(subject).isPresent()) {
+            throw new ApiException(HttpStatus.CONFLICT, "already_registered", "this UzDevid ID already has an account: sign in instead");
+        }
         UUID userId = UUID.randomUUID();
-        if (!users.insertSso(userId, username, encoder.encode(req.authKey()), req.salt(), req.wrappedAccountKey(), subject)) {
+        String hash = encoder.encode(req.authKey());
+        boolean created = false;
+        for (int attempt = 0; attempt < 5 && !created; attempt++) {
+            // a random name, not derived from the identity; "uzd-" is reserved, so only another SSO account can collide
+            String username = "uzd-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            created = users.insertSso(userId, username, hash, req.salt(), req.wrappedAccountKey(), subject);
+        }
+        if (!created) {
             throw new ApiException(HttpStatus.CONFLICT, "already_registered", "this UzDevid ID already has an account: sign in instead");
         }
         UUID groupId = groups.create(userId, req.groupName() == null ? "Default" : req.groupName(), req.wrappedGroupKey());
