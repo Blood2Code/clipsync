@@ -30,7 +30,15 @@ class ReceiveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var lastText = ""
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_REPOST) {
+            // the notification was swiped away (Android 14+ lets people dismiss foreground notifications): put it back
+            // without restarting the receiver
+            update(lastText.ifEmpty { getString(R.string.clipsync_recv_connecting) })
+            return START_STICKY
+        }
         val store = Store(this)
         startForeground(NOTIFICATION_ID, notification(getString(R.string.clipsync_recv_connecting)))
         val key = store.key()
@@ -163,6 +171,7 @@ class ReceiveService : Service() {
     }
 
     private fun update(text: String) {
+        lastText = text
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION_ID, notification(text))
     }
 
@@ -186,11 +195,14 @@ class ReceiveService : Service() {
                 ).build()
             )
             .setOngoing(true)
+            // like a music player or a taxi ride: it stays while the service runs
+            .setDeleteIntent(PendingIntent.getService(this, 2, Intent(this, ReceiveService::class.java).setAction(ACTION_REPOST), PendingIntent.FLAG_IMMUTABLE))
             .build()
     }
 
     companion object {
         private const val CHANNEL_ID = "clipsync_receive"
+        private const val ACTION_REPOST = "helium314.keyboard.clipsync.REPOST_NOTIFICATION"
         private const val NOTIFICATION_ID = 1
 
         fun start(context: Context) {
