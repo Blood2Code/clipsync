@@ -28,7 +28,7 @@ impl Default for Config {
             username: String::new(),
             max_clip_bytes: DEFAULT_MAX_CLIP_BYTES,
             paused: false,
-            autostart: true,
+            autostart: false, // asked once after the first sign-in, never switched on silently
             autostart_initialized: false,
             send_mac_clipboard: false,
             share_asked: false,

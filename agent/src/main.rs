@@ -97,6 +97,7 @@ enum UserEvent {
     DeepLink(String),
     Info(String),
     ShareAnswer(bool),
+    AutostartAnswer(bool),
     ServerUrl(String),
     MaxClip(usize),
 }
@@ -486,23 +487,33 @@ impl App {
                 }
                 self.cfg.server_url = server_url;
                 self.cfg.username = username;
-                if !self.cfg.autostart_initialized {
-                    self.cfg.autostart_initialized = true;
-                    if let Err(e) = set_autostart(self.cfg.autostart) { notify(&format!("Could not enable launch at login: {e}")); }
-                }
                 self.save_cfg();
                 self.shared = sync::new_shared();
                 self.start_sync();
-                if !self.cfg.share_asked {
-                    // asked once, in its own thread (the dialog blocks); only an explicit Yes turns sharing on
+                let ask_autostart = !self.cfg.autostart_initialized;
+                let ask_share = !self.cfg.share_asked;
+                if ask_autostart || ask_share {
+                    // asked once, in their own thread (the dialogs block); only an explicit Yes turns anything on
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
-                        let yes = platform::confirm("Share what you copy on this computer with your other devices?\n\nText, images and copied files are encrypted here and sent to your devices. Items from password managers are never sent. You can change this any time in the tray menu.");
-                        let _ = proxy.send_event(UserEvent::ShareAnswer(yes));
+                        if ask_autostart {
+                            let yes = platform::confirm("Start ClipSync automatically when you log in to this computer?\n\nIt runs quietly in the menu bar. You can change this any time in the tray menu.");
+                            let _ = proxy.send_event(UserEvent::AutostartAnswer(yes));
+                        }
+                        if ask_share {
+                            let yes = platform::confirm("Share what you copy on this computer with your other devices?\n\nText, images and copied files are encrypted here and sent to your devices. Items from password managers are never sent. You can change this any time in the tray menu.");
+                            let _ = proxy.send_event(UserEvent::ShareAnswer(yes));
+                        }
                     });
                 }
             }
             UserEvent::DeepLink(url) => self.deep_link_flow(url),
+            UserEvent::AutostartAnswer(yes) => {
+                self.cfg.autostart_initialized = true;
+                self.cfg.autostart = yes;
+                if let Err(e) = set_autostart(yes) { notify(&format!("Could not change launch at login: {e}")); }
+                self.save_cfg();
+            }
             UserEvent::ShareAnswer(yes) => {
                 self.cfg.share_asked = true;
                 self.cfg.send_mac_clipboard = yes;
@@ -560,6 +571,11 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     clipsync_agent::deeplink::register();
+    {
+        // keep "launch at login" pointing at the copy that is running now (the app may have moved since it was switched on)
+        let c = Config::load();
+        if c.autostart && c.autostart_initialized { let _ = set_autostart(true); }
+    }
     {
         let link_proxy = proxy.clone();
         clipsync_agent::deeplink::listen(move |url| { let _ = link_proxy.send_event(UserEvent::DeepLink(url)); });
