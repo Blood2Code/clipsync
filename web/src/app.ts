@@ -1,6 +1,7 @@
 import { decrypt, encrypt, bytesToB64Url, b64urlToBytes, importRaw } from './crypto.js';
 import { MIN_PASSWORD_LENGTH, deriveKeys, newAccount, randomKey, unwrapKey, wrapKey, type Kdf } from './account.js';
 import { pairUri } from './pairing.js';
+import { renderDownloads } from './downloads.js';
 import { MAX_FILE_BYTES, encodeFileMeta, encodeImageMeta, openBlob, parseFileMeta, parseImageMeta, safeName, sealBlob, type FileMeta, type ImageMeta } from './blob.js';
 import { prepareImage, toPng } from './image.js';
 // @ts-expect-error vendored ES module without type declarations
@@ -66,19 +67,23 @@ function setStatus(text: string, ok: boolean): void {
 
 /** Two signed-in pages share one document: "/" (the clips) and "/profile" (account, devices, groups). */
 function onProfile(): boolean { return location.pathname === '/profile'; }
+function onDownload(): boolean { return location.pathname === '/download'; }
 
 function render(): void {
   const loggedIn = !!token;
-  $('login').hidden = loggedIn;
-  $('guide').hidden = loggedIn; // the guide belongs to the landing page
-  $('main').hidden = !loggedIn || onProfile();
-  $('profile').hidden = !loggedIn || !onProfile();
+  const dl = onDownload(); // the download page is open to everyone, signed in or not
+  $('login').hidden = loggedIn || dl;
+  $('guide').hidden = loggedIn || dl; // the guide belongs to the landing page
+  $('download').hidden = !dl;
+  $('main').hidden = !loggedIn || dl || onProfile();
+  $('profile').hidden = !loggedIn || dl || !onProfile();
   $('navGuide').hidden = loggedIn;
   $('navClips').hidden = !loggedIn;
   $('navProfile').hidden = !loggedIn;
-  $('navClips').classList.toggle('current', loggedIn && !onProfile());
-  $('navProfile').classList.toggle('current', loggedIn && onProfile());
-  if (!loggedIn || !onProfile()) hideQr();
+  $('navClips').classList.toggle('current', loggedIn && !dl && !onProfile());
+  $('navProfile').classList.toggle('current', loggedIn && !dl && onProfile());
+  $('navDownload').classList.toggle('current', dl);
+  if (!loggedIn || dl || !onProfile()) hideQr();
 }
 
 /** In-page navigation for the two links, so the socket and the unlocked keys stay put. */
@@ -669,7 +674,8 @@ async function init(): Promise<void> {
     $('desktopOffer').hidden = true;
   });
 
-  for (const [id, path] of [['navClips', '/'], ['navProfile', '/profile']] as const) {
+  renderDownloads($('download'));
+  for (const [id, path] of [['navClips', '/'], ['navProfile', '/profile'], ['navDownload', '/download']] as const) {
     $(id).addEventListener('click', (e) => { e.preventDefault(); go(path); });
   }
   window.addEventListener('popstate', render);

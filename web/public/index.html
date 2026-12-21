@@ -13,7 +13,8 @@
   <header>
     <h1><span class="logo" aria-hidden="true"></span>ClipSync</h1>
     <nav class="topnav">
-      <a id="navGuide" href="#guide">Guide</a>
+      <a id="navGuide" href="/#guide">Guide</a>
+      <a id="navDownload" href="/download">Download</a>
       <a id="navClips" href="/" hidden>Clips</a>
       <a id="navProfile" href="/profile" hidden>Profile</a>
     </nav>
@@ -94,6 +95,8 @@
     </footer>
   </section>
 
+  <section id="download" class="download" hidden></section>
+
   <section id="guide" class="guide">
     <h2 class="g-title">How ClipSync works</h2>
     <p class="g-sub">Three steps. Takes about five minutes, and you only do it once.</p>
@@ -104,7 +107,7 @@
       <li><span class="n">3</span><div><b>Copy here, paste there</b><p>Copy on one device and paste on another. Recent clips also stay in the list on this page and in the apps, so you can grab one again from any device.</p></div></li>
     </ol>
 
-    <h3 class="g-h">Get the apps</h3>
+    <h3 class="g-h">Get the apps <a class="more" href="/download">All downloads and details →</a></h3>
     <div class="platforms">
       <article class="card plat">
         <h4>Mac</h4>
@@ -115,17 +118,17 @@
       </article>
       <article class="card plat">
         <h4>Windows</h4>
-        <ol><li>Download <b>clipsync-agent.exe</b> and run it.</li>
+        <ol><li>Download <b>ClipSync-Setup.exe</b> and run it (no administrator rights needed).</li>
         <li>If Windows SmartScreen warns you, press <b>More info</b>, then <b>Run anyway</b>.</li>
         <li>Find the icon near the clock, choose <b>Sign in with browser</b>.</li></ol>
-        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest/download/clipsync-agent.exe" rel="noopener">Download for Windows</a>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest/download/ClipSync-Setup.exe" rel="noopener">Download for Windows</a>
       </article>
       <article class="card plat">
         <h4>Linux</h4>
-        <ol><li>Download the Linux build, make it executable and start it.</li>
+        <ol><li>Download the <b>.deb</b> and install it (<code>sudo apt install ./ClipSync-linux-amd64.deb</code>), then start ClipSync from the app menu.</li>
         <li>On GNOME install the “AppIndicator” extension to see the tray icon.</li>
         <li>Choose <b>Sign in with browser</b> from the tray menu.</li></ol>
-        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest/download/clipsync-agent-linux-x64.tar.gz" rel="noopener">Download for Linux</a>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest/download/ClipSync-linux-amd64.deb" rel="noopener">Download for Linux</a>
       </article>
       <article class="card plat">
         <h4>Android</h4>
