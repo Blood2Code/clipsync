@@ -1,0 +1,20 @@
+{
+  "name": "@clipsync/sdk",
+  "version": "0.1.0",
+  "description": "ClipSync SDK: send and receive end-to-end encrypted clips, images and files from your own app (browser, Node 20+, Deno, Bun).",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "sync-core": "node scripts/sync-core.mjs",
+    "build": "node scripts/sync-core.mjs && tsc -p .",
+    "test": "npm run build && node --test \"test/*.test.mjs\""
+  },
+  "peerDependencies": { "hash-wasm": "^4.13.0" },
+  "peerDependenciesMeta": { "hash-wasm": { "optional": true } },
+  "devDependencies": { "hash-wasm": "^4.13.0", "typescript": "^5.9.0" }
+}
