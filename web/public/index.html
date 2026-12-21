@@ -12,6 +12,7 @@
 <body>
   <header>
     <h1><span class="logo" aria-hidden="true"></span>ClipSync</h1>
+    <nav class="topnav"><a href="#guide">Guide</a></nav>
     <span id="status" class="bad">offline</span>
   </header>
   <p id="error" role="alert" hidden></p>
@@ -83,6 +84,78 @@
     <footer>
       <button id="logout" class="secondary">Sign out</button>
     </footer>
+  </section>
+
+  <section id="guide" class="guide">
+    <h2 class="g-title">How ClipSync works</h2>
+    <p class="g-sub">Three steps. Takes about five minutes, and you only do it once.</p>
+
+    <ol class="steps">
+      <li><span class="n">1</span><div><b>Create your account</b><p>Pick a username and a long password (12+ characters). The password is also your encryption key, so write it down somewhere safe: nobody, including us, can recover your clips if you lose it.</p></div></li>
+      <li><span class="n">2</span><div><b>Add your devices</b><p>Install ClipSync on each device below and sign in with the same account. The phone and the computer can also pair with a QR code or a button, no typing.</p></div></li>
+      <li><span class="n">3</span><div><b>Copy here, paste there</b><p>Copy on one device and paste on another. Recent clips also stay in the list on this page and in the apps, so you can grab one again from any device.</p></div></li>
+    </ol>
+
+    <h3 class="g-h">Get the apps</h3>
+    <div class="platforms">
+      <article class="card plat">
+        <h4>Mac</h4>
+        <ol><li>Download <b>ClipSync.dmg</b> and drag ClipSync to Applications.</li>
+        <li>Right-click the app and choose <b>Open</b> the first time (it is not notarized by Apple yet).</li>
+        <li>Click the icon in the menu bar, choose <b>Sign in with browser</b>, and allow it to start at login.</li></ol>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest" rel="noopener">Download for Mac</a>
+      </article>
+      <article class="card plat">
+        <h4>Windows</h4>
+        <ol><li>Download <b>clipsync-agent.exe</b> and run it.</li>
+        <li>If Windows SmartScreen warns you, press <b>More info</b>, then <b>Run anyway</b>.</li>
+        <li>Find the icon near the clock, choose <b>Sign in with browser</b>.</li></ol>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest" rel="noopener">Download for Windows</a>
+      </article>
+      <article class="card plat">
+        <h4>Linux</h4>
+        <ol><li>Download the Linux build, make it executable and start it.</li>
+        <li>On GNOME install the “AppIndicator” extension to see the tray icon.</li>
+        <li>Choose <b>Sign in with browser</b> from the tray menu.</li></ol>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest" rel="noopener">Download for Linux</a>
+      </article>
+      <article class="card plat">
+        <h4>Android</h4>
+        <ol><li>Download the <b>APK</b> and allow installing from this source when asked.</li>
+        <li>Sign in, or press <b>Scan QR</b> and scan the code from “Pair phone” on this page.</li>
+        <li>Incoming clips are copied for you. To send, tap <b>Send clipboard</b> in the app, in the notification, or add the ClipSync tile to Quick Settings.</li></ol>
+        <a class="btn" href="https://github.com/Blood2Code/clipsync/releases/latest" rel="noopener">Download for Android</a>
+      </article>
+      <article class="card plat">
+        <h4>iPhone</h4>
+        <ol><li>The iPhone app is in early testing. Until it is released, open this page in Safari, sign in, then <b>Share → Add to Home Screen</b>.</li>
+        <li>Paste or drop what you want to send; copy anything from the list with one tap.</li></ol>
+        <span class="soon">App coming soon</span>
+      </article>
+      <article class="card plat">
+        <h4>Any browser</h4>
+        <ol><li>Sign in on this page. Nothing to install.</li>
+        <li>Paste text, drop an image or a file, and everything sent from other devices appears live.</li></ol>
+        <a class="btn alt" href="#login">Sign in above</a>
+      </article>
+    </div>
+
+    <h3 class="g-h">Good to know</h3>
+    <div class="facts">
+      <div class="card"><b>Private by design</b><p>Your clips are encrypted on your device before they leave it. The server only stores scrambled data it cannot read, and it never sees your password.</p></div>
+      <div class="card"><b>Images and files</b><p>Send images up to 10 MB and files up to 25 MB. They are kept for 24 hours and saved to your Downloads folder on arrival, never opened automatically.</p></div>
+      <div class="card"><b>Passwords stay off</b><p>Items copied from password managers are never sent. Computers ask once before they share what you copy, and you can switch it off any time.</p></div>
+      <div class="card"><b>Groups</b><p>Devices in the same group share clips. Keep “Work” and “Home” apart by moving devices between groups on this page after you sign in.</p></div>
+    </div>
+
+    <h3 class="g-h">Questions</h3>
+    <div class="faq">
+      <details><summary>I forgot my password. Can you reset it?</summary><p>No. The password creates your encryption key, so there is no reset that would keep your old clips readable. You can create a new account; clips are short-lived anyway.</p></details>
+      <details><summary>Why doesn't my phone send what I copy automatically?</summary><p>Android and iPhone do not let apps read the clipboard in the background. On Android use the notification button, the Quick Settings tile or the Share menu. On iPhone tap Send in the app or use the Share sheet. Receiving works automatically on Android.</p></details>
+      <details><summary>Can the server or its owner read my clips?</summary><p>No. They hold only encrypted data and the keys never leave your devices. Anyone with your password could read your clips, so keep it private.</p></details>
+      <details><summary>How do I remove a lost device?</summary><p>Sign in on this page, open the device list and remove it. That device stops receiving clips immediately.</p></details>
+      <details><summary>The “Sign in with browser” button does nothing.</summary><p>Start the ClipSync app on your computer first, sign in here when the browser opens, then press <b>Open ClipSync on this computer</b> and allow your browser to open it.</p></details>
+    </div>
   </section>
 </body>
 </html>
