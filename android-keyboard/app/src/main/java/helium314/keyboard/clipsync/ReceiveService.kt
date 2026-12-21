@@ -177,6 +177,14 @@ class ReceiveService : Service() {
             .setContentTitle(getString(R.string.clipsync_title))
             .setContentText(text)
             .setContentIntent(open)
+            // works with any keyboard: Android lets the app that has focus read the clipboard, so the button opens a
+            // transparent screen that reads it once and sends it (the same screen the Quick Settings tile uses)
+            .addAction(
+                Notification.Action.Builder(
+                    null, getString(R.string.clipsync_send_clipboard),
+                    PendingIntent.getActivity(this, 1, Intent(this, ClipboardSendActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                ).build()
+            )
             .setOngoing(true)
             .build()
     }

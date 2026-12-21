@@ -283,7 +283,12 @@ class ClipSyncActivity : ComponentActivity() {
             server.setText(url)
             password.setText("")
             toast(getString(R.string.clipsync_paired))
-            startReceiving()
+            // keyboard-free mode: receiving (and its notification with the Send button) starts right away
+            store.receiveEnabled = true
+            receive.isChecked = true
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else startReceiving()
             tab = 0
         }.onFailure { toast(it.message ?: "") }
         refresh()

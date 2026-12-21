@@ -87,4 +87,5 @@
         <item name="android:textSize">13sp</item>
         <item name="android:textColor">#5B6472</item>
     </style>
+    <string name="clipsync_any_keyboard" translatable="false">Works with any keyboard, no need to switch. Clips from your other devices arrive on their own. To send, tap "Send clipboard" here, in the ClipSync notification, or in Quick Settings (add the ClipSync tile).</string>
 </resources>

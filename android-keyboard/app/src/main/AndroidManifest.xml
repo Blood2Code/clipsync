@@ -59,10 +59,16 @@ SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-only
         </service>
 
         <!-- Activities -->
+        <!-- ClipSync has its own launcher icon: it works with any keyboard, the keyboard is optional -->
         <activity android:name="helium314.keyboard.clipsync.ClipSyncActivity"
             android:label="@string/clipsync_title"
-            android:exported="false"
-            android:theme="@style/clipsync_activity_theme" />
+            android:exported="true"
+            android:theme="@style/clipsync_activity_theme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
 
         <!-- ClipSync: text selection menu -> "Send to Mac" -->
         <activity android:name="helium314.keyboard.clipsync.ProcessTextActivity"
