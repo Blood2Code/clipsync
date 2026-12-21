@@ -3,10 +3,10 @@ name: Desktop agent
 on:
   push:
     branches: [main]
-    paths: ['agent/**', 'tests/vectors/**', '.github/workflows/agent.yml']
+    paths: ['agent/**', 'scripts/package-*.sh', 'tests/vectors/**', '.github/workflows/agent.yml']
     tags: ['agent-v*']
   pull_request:
-    paths: ['agent/**', 'tests/vectors/**', '.github/workflows/agent.yml']
+    paths: ['agent/**', 'scripts/package-*.sh', 'tests/vectors/**', '.github/workflows/agent.yml']
 
 jobs:
   build:

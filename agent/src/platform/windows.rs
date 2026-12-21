@@ -1,6 +1,7 @@
 //! Windows: clipboard sequence number, PowerShell dialogs, Run-key autostart.
 
 use crate::watch::{Board, Snapshot};
+
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use windows_sys::Win32::System::DataExchange::{GetClipboardSequenceNumber, IsClipboardFormatAvailable, RegisterClipboardFormatW};
