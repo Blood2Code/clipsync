@@ -24,6 +24,8 @@ pre { margin: 0 0 8px; white-space: pre-wrap; word-break: break-word; font: .95r
 time { flex: 1; font-size: .8rem; color: var(--muted); }
 footer { display: flex; gap: 8px; margin-top: 16px; }
 .hint { color: var(--muted); font-size: .85rem; }
+#desktopOffer { margin: 0 0 16px; border-color: var(--accent, #007aff); }
+#desktopOffer button { margin-right: 8px; }
 #pairBox { margin: 12px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
 #qrWrap { flex-basis: 100%; }
 #qr { background: #fff; padding: 12px; border-radius: 10px; max-width: 100%; height: auto; }

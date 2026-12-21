@@ -479,6 +479,23 @@ async function completeLogin(tok: string, accountKey: Uint8Array<ArrayBuffer>): 
   render();
   await refreshIdentityAndLists();
   connect();
+  offerDesktop();
+}
+
+// ---- "Sign in with browser" from the desktop app: it opens /?connect=desktop ----
+const LS_CONNECT = 'clipsync.connect';
+
+/** Remembers the request (it must survive the sign-in and the UzDevid ID redirect) and cleans the address bar. */
+function rememberDesktopRequest(): void {
+  if (new URLSearchParams(location.search).get('connect') !== 'desktop') return;
+  sessionStorage.setItem(LS_CONNECT, '1');
+  history.replaceState(null, '', location.pathname);
+}
+
+/** Once signed in, asks for one click: browsers only open another application from a click, not on their own. */
+function offerDesktop(): void {
+  if (!token || sessionStorage.getItem(LS_CONNECT) !== '1') return;
+  $('desktopOffer').hidden = false;
 }
 
 // ---- UzDevid ID (SSO): it says who you are; the encryption secret is still chosen and kept by you ----
@@ -626,10 +643,22 @@ async function init(): Promise<void> {
     await loadDevicesAndGroups();
   });
 
+  $('desktopOfferBtn').addEventListener('click', () => {
+    sessionStorage.removeItem(LS_CONNECT);
+    $('desktopOffer').hidden = true;
+    void connectDesktop();
+  });
+  $('desktopOfferSkip').addEventListener('click', () => {
+    sessionStorage.removeItem(LS_CONNECT);
+    $('desktopOffer').hidden = true;
+  });
+
+  rememberDesktopRequest();
   render();
   if (token) {
     if (await loadIdentity()) await loadDevicesAndGroups();
     connect();
+    offerDesktop();
   }
 }
 
