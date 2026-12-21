@@ -38,6 +38,6 @@ exit 0
 POST
 chmod 755 "$ROOT/DEBIAN/postinst"
 DEB="$OUT/clipsync_${VERSION}_amd64.deb"
-dpkg-deb --build --root-owner-group "$ROOT" "$DEB" >/dev/null
+dpkg-deb -Zxz --build --root-owner-group "$ROOT" "$DEB" >/dev/null
 rm -rf "$ROOT"
 echo "$DEB"
