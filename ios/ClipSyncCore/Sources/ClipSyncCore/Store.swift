@@ -1,20 +1,23 @@
 import Foundation
 import Security
 
-/// Settings in the shared app-group defaults, secrets (token, keys) in the Keychain. The app and the Share
-/// extension both read this: they must carry the same App Group and Keychain access group (see ios/README.md).
+/// Everything the Share extension needs (server, group, token, keys) lives in the Keychain: a free Apple ID cannot use
+/// App Groups, and the Keychain access group is the only thing the app and the extension share (see ios/README.md).
+/// App-only preferences stay in ordinary UserDefaults.
 public final class Store {
-    public static let appGroup = "group.uz.joinlab.clipsync"
-    private let defaults: UserDefaults
+    private let defaults = UserDefaults.standard
     private let service = "uz.joinlab.clipsync"
 
-    public init() { defaults = UserDefaults(suiteName: Store.appGroup) ?? .standard }
+    public init() {}
+
+    private func text(_ key: String) -> String? { secret(key).flatMap { String(data: $0, encoding: .utf8) } }
+    private func setText(_ key: String, _ v: String) { setSecret(key, Data(v.utf8)) }
 
     public var isSignedIn: Bool { token != nil && groupKey != nil }
-    public var server: String { get { defaults.string(forKey: "server") ?? "https://clipboard.joinlab.uz" } set { defaults.set(newValue, forKey: "server") } }
-    public var username: String { get { defaults.string(forKey: "username") ?? "" } set { defaults.set(newValue, forKey: "username") } }
-    public var groupId: String { get { defaults.string(forKey: "groupId") ?? "" } set { defaults.set(newValue, forKey: "groupId") } }
-    public var groupName: String { get { defaults.string(forKey: "groupName") ?? "" } set { defaults.set(newValue, forKey: "groupName") } }
+    public var server: String { get { text("server") ?? "https://clipboard.joinlab.uz" } set { setText("server", newValue) } }
+    public var username: String { get { text("username") ?? "" } set { setText("username", newValue) } }
+    public var groupId: String { get { text("groupId") ?? "" } set { setText("groupId", newValue) } }
+    public var groupName: String { get { text("groupName") ?? "" } set { setText("groupName", newValue) } }
     public var checkOnLaunch: Bool { get { defaults.object(forKey: "checkOnLaunch") as? Bool ?? true } set { defaults.set(newValue, forKey: "checkOnLaunch") } }
     public var showRecent: Bool { get { defaults.object(forKey: "showRecent") as? Bool ?? true } set { defaults.set(newValue, forKey: "showRecent") } }
 

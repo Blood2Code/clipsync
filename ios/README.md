@@ -32,3 +32,13 @@ CI (`.github/workflows/ios.yml`) runs the tests and an unsigned simulator build 
 - Text and files up to 25 MB; no offline queue (a failed send shows the error, send again).
 - Argon2id is written in plain Swift (`Argon.swift`, no native dependency). It matches the master keys in `tests/vectors/account.json` and takes about 0.2 s on a Mac.
 - No App Store setup: for TestFlight you need the Apple Developer Program.
+
+## Install on an iPhone with a free Apple ID (valid 7 days)
+1. Download the `ClipSync-unsigned-ipa` artifact from the latest `ios` run on GitHub Actions and unzip it.
+2. Install [Sideloadly](https://sideloadly.io) (or AltStore), plug the iPhone in, drag in `ClipSync-unsigned.ipa`, enter your Apple ID.
+3. On the iPhone: Settings → General → VPN & Device Management → trust your Apple ID. Re-install after 7 days.
+
+A free Apple ID cannot use App Groups, so the app keeps its settings in the Keychain. Sharing the sign-in with the
+Share extension needs the shared Keychain group, which a re-signed free build may lose: if Share → ClipSync says
+"open ClipSync and sign in", that is the cause. The app itself, the Shortcuts action and file sending work either way.
+A paid account (TestFlight) has no such limit.

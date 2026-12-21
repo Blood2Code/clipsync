@@ -21,3 +21,14 @@ jobs:
           brew install xcodegen
           xcodegen
           xcodebuild -project ClipSync.xcodeproj -scheme ClipSync -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tail -40
+      - name: Unsigned .ipa for Sideloadly / AltStore (they sign it with your own Apple ID)
+        working-directory: ios
+        run: |
+          xcodebuild -project ClipSync.xcodeproj -scheme ClipSync -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" build | tail -5
+          mkdir -p ipa/Payload && cp -R build/Build/Products/Release-iphoneos/ClipSync.app ipa/Payload/
+          (cd ipa && zip -qr ../ClipSync-unsigned.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipSync-unsigned-ipa
+          path: ios/ClipSync-unsigned.ipa

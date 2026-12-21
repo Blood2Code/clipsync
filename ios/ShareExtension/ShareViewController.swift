@@ -31,7 +31,7 @@ struct ShareView: View {
         NavigationStack {
             Form {
                 if !store.isSignedIn {
-                    Text("Open ClipSync and sign in first.").foregroundStyle(.secondary)
+                    Text("Open ClipSync and sign in first. If you already did, this build cannot share the sign-in with the extension (a free Apple ID limitation).").foregroundStyle(.secondary)
                 } else {
                     Section("Sending") { Text(preview).lineLimit(6) }
                     Section { LabeledContent("To", value: store.groupName) } footer: { Text("Encrypted on this iPhone before it leaves.") }
