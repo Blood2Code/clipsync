@@ -1,3 +1,4 @@
+import java.util.Properties
 import com.android.build.api.variant.ApplicationVariant
 
 plugins {
@@ -22,12 +23,33 @@ android {
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
 
+    // Release signing: the key lives outside the repository, in ~/.clipsync/release.properties (storeFile, storePassword,
+    // keyAlias, keyPassword), or in the CLIPSYNC_KEYSTORE / CLIPSYNC_KEYSTORE_PASSWORD / CLIPSYNC_KEY_ALIAS / CLIPSYNC_KEY_PASSWORD
+    // environment variables. Without either, the release build stays unsigned.
+    val releaseProps = Properties().apply {
+        val f = File(System.getProperty("user.home"), ".clipsync/release.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    fun releaseSetting(prop: String, env: String): String? = releaseProps.getProperty(prop) ?: System.getenv(env)
+    val releaseStore = releaseSetting("storeFile", "CLIPSYNC_KEYSTORE")
+    if (releaseStore != null) {
+        signingConfigs {
+            create("clipsyncRelease") {
+                storeFile = File(releaseStore)
+                storePassword = releaseSetting("storePassword", "CLIPSYNC_KEYSTORE_PASSWORD")
+                keyAlias = releaseSetting("keyAlias", "CLIPSYNC_KEY_ALIAS")
+                keyPassword = releaseSetting("keyPassword", "CLIPSYNC_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = false
             isDebuggable = false
             isJniDebuggable = false
+            if (releaseStore != null) signingConfig = signingConfigs.getByName("clipsyncRelease")
         }
         create("nouserlib") { // same as release, but does not allow the user to provide a library
             matchingFallbacks += listOf("release") // clipsync-core only has debug/release
@@ -126,6 +148,7 @@ dependencies {
     // androidx
     implementation("androidx.core:core-ktx:1.17.0") // 1.18.0 requires minSdk 23
     implementation("androidx.recyclerview:recyclerview:1.4.0")
+    implementation("androidx.fragment:fragment:1.8.9") // an old transitive 1.1.0 breaks registerForActivityResult (lint, release build)
     implementation("androidx.autofill:autofill:1.3.0")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
 
