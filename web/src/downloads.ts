@@ -43,7 +43,7 @@ export const DOWNLOADS: Entry[] = [
   },
   {
     id: 'android', name: 'Android', requires: 'Android 8 or newer',
-    files: [{ label: 'Download APK', file: 'ClipSync.apk', size: '48 MB' }],
+    files: [{ label: 'Download APK', file: 'ClipSync.apk', size: '23 MB' }],
     steps: [
       'Open the file and allow installing from this source when asked.',
       'Sign in, or scan the pairing code from “Pair phone” on your profile page.',
