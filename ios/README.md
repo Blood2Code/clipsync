@@ -19,7 +19,7 @@ cd ios && xcodegen && open ClipSync.xcodeproj
 ```
 1. Pick your **Team** for both targets (Signing & Capabilities). Bundle ids are `uz.joinlab.clipsync` and `uz.joinlab.clipsync.share`;
    change them to your own if they are taken.
-2. The app and the extension need the same **App Group** (`group.uz.joinlab.clipsync`) and **Keychain Sharing** group
+2. The app and the extension need the same **Keychain Sharing** group
    (`uz.joinlab.clipsync.shared`). The entitlement files already list them; Xcode registers them when you select a team.
 3. Run on an iPhone or on the simulator (the camera QR scan needs a real phone; sign in with the password on the simulator).
 
