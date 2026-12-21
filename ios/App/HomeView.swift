@@ -18,7 +18,7 @@ struct HomeView: View {
                             Spacer()
                             Text(model.store.groupName).foregroundStyle(.secondary)
                         }
-                        Text("Signed in as \(model.store.username)").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Signed in as \(model.store.username) on \(model.store.server.replacingOccurrences(of: "https://", with: ""))").font(.subheadline).foregroundStyle(.secondary)
                         if !model.status.isEmpty { Text(model.status).font(.footnote).foregroundStyle(.secondary) }
                     }
                 }
@@ -50,7 +50,7 @@ struct HomeView: View {
             .sheet(item: $shareItem) { ShareSheet(url: $0.url) }
             .alert("Send what you copied?", isPresented: Binding(get: { model.offerClipboard != nil }, set: { if !$0 { model.offerClipboard = nil } })) {
                 Button("Send") { if let s = model.offerClipboard { Task { await model.send(text: s) } } }
-                Button("Not now", role: .cancel) { UserDefaults.standard.set(model.offerClipboard, forKey: "lastSent"); model.offerClipboard = nil }
+                Button("Not now", role: .cancel) { UserDefaults.standard.set(model.offerClipboard.map(AppModel.digest), forKey: "lastSent"); model.offerClipboard = nil }
             } message: { Text(String((model.offerClipboard ?? "").prefix(200))) }
         }
     }

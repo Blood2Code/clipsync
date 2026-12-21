@@ -24,15 +24,24 @@ public enum Session {
     }
 
     /// Pairing by QR: clipsync://pair?s=<server>&c=<code>&k=<account key base64url>
-    public static func pair(uri: String, deviceName: String) async throws -> SignedIn {
+    public struct PairingLink { public let server: String; let code: String; let accountKey: Data
+        public var host: String { URL(string: server)?.host ?? server } }
+
+    /// Reads the QR without touching the network, so the app can show where it points before anything is sent.
+    public static func parsePairing(_ uri: String) throws -> PairingLink {
         let t = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.hasPrefix("clipsync://pair?"), let comps = URLComponents(string: t) else { throw ApiError("This QR is not a ClipSync pairing code") }
         let q = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).compactMap { i in i.value.map { (i.name, $0) } })
         guard let s = q["s"] else { throw ApiError("QR has no server address") }
         guard let code = q["c"], !code.isEmpty else { throw ApiError("QR has no pairing code") }
         guard let k = q["k"], let accountKey = try? Crypto.key(fromBase64URL: k) else { throw ApiError("QR has an invalid key") }
-        let server = try Api.normalize(s)
-        let claim = try await Api(server: server).claim(code: code, deviceName: deviceName)
+        return PairingLink(server: try Api.normalize(s), code: code, accountKey: accountKey)
+    }
+
+    /// Call only after the user confirmed the server host: the QR carries the account key, so a QR from a stranger's server must not be trusted blindly.
+    public static func pair(_ link: PairingLink, deviceName: String) async throws -> SignedIn {
+        let server = link.server, accountKey = link.accountKey
+        let claim = try await Api(server: server).claim(code: link.code, deviceName: deviceName)
         let me = try await Api(server: server, token: claim.token).me()
         let groupKey = try unwrap(accountKey, me.wrappedGroupKey, "This QR does not match your account")
         return SignedIn(server: server, token: claim.token, accountKey: accountKey, groupKey: groupKey, groupId: me.groupId, groupName: me.groupName, username: me.username)

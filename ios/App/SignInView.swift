@@ -8,6 +8,7 @@ struct SignInView: View {
     @State private var server = "https://clipboard.joinlab.uz"
     @State private var error: String?
     @State private var scanning = false
+    @State private var pending: Session.PairingLink?
 
     var body: some View {
         ScrollView {
@@ -46,9 +47,15 @@ struct SignInView: View {
         .sheet(isPresented: $scanning) {
             QRScannerView { code in
                 scanning = false
-                Task { error = await model.pair(uri: code) }
+                do { pending = try Session.parsePairing(code) } catch { self.error = error.localizedDescription }
             }
             .ignoresSafeArea()
+        }
+        .alert("Sign in to \(pending?.host ?? "")?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+            Button("Sign In") { if let p = pending { Task { error = await model.pair(p) } } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(pending?.host == "clipboard.joinlab.uz" ? "This QR comes from the ClipSync server." : "This is NOT the default server. Continue only if you set this server up yourself.")
         }
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import CryptoKit
 import ClipSyncCore
 
 @main
@@ -40,13 +41,16 @@ final class AppModel: ObservableObject {
         } catch { return error.localizedDescription }
     }
 
-    func pair(uri: String) async -> String? {
+    func pair(_ link: Session.PairingLink) async -> String? {
         busy = true; defer { busy = false }
-        do { store.save(try await Session.pair(uri: uri, deviceName: Self.deviceName)); signedIn = true; return nil }
+        do { store.save(try await Session.pair(link, deviceName: Self.deviceName)); signedIn = true; return nil }
         catch { return error.localizedDescription }
     }
 
-    func signOut() { store.signOut(); clips = []; signedIn = false }
+    /// Only a hash of what was sent is remembered (a copied password must not sit in plain preferences).
+    static func digest(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
+
+    func signOut() { UserDefaults.standard.removeObject(forKey: "lastSent"); store.signOut(); clips = []; signedIn = false }
 
     static var deviceName: String { UIDevice.current.name.isEmpty ? "iPhone" : UIDevice.current.name }
 
@@ -56,7 +60,7 @@ final class AppModel: ObservableObject {
         await reload()
         // iOS shows its own "pasted from" banner when the clipboard is read; only read it when the user asked for it
         if store.checkOnLaunch, UIPasteboard.general.hasStrings, let s = UIPasteboard.general.string, !s.isEmpty,
-           s != UserDefaults.standard.string(forKey: "lastSent") { offerClipboard = s }
+           Self.digest(s) != UserDefaults.standard.string(forKey: "lastSent") { offerClipboard = s }
     }
 
     func reload() async {
@@ -73,7 +77,7 @@ final class AppModel: ObservableObject {
 
     func send(text: String) async {
         busy = true; defer { busy = false }
-        do { try await sync.sendText(text); UserDefaults.standard.set(text, forKey: "lastSent"); status = "Sent ✓"; offerClipboard = nil; await reload() }
+        do { try await sync.sendText(text); UserDefaults.standard.set(Self.digest(text), forKey: "lastSent"); status = "Sent ✓"; offerClipboard = nil; await reload() }
         catch { status = error.localizedDescription }
     }
 
