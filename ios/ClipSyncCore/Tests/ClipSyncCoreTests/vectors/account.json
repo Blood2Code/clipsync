@@ -1,0 +1,39 @@
+{
+  "description": "Account key derivation (v2). See scripts/gen-account-vectors.mjs for the exact steps.",
+  "kdf": {
+    "algorithm": "argon2id",
+    "memoryKiB": 65536,
+    "iterations": 3,
+    "parallelism": 1,
+    "outputBytes": 32
+  },
+  "saltHex": "000102030405060708090a0b0c0d0e0f",
+  "saltBase64Url": "AAECAwQFBgcICQoLDA0ODw",
+  "hkdfInfo": {
+    "auth": "clipsync/v2/auth",
+    "kek": "clipsync/v2/kek"
+  },
+  "accountKeyHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "groupKeyHex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "wrappedGroupKey": "9fX19fX19fX19fX14k04VrLDant/SEKLgKByiuoVdghthWpdFt+468uDE7n2qBqa0in31+1tCeaMqhXm",
+  "vectors": [
+    {
+      "name": "ascii",
+      "password": "correct horse battery staple",
+      "normalizedPassword": "correct horse battery staple",
+      "masterKeyHex": "0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e",
+      "authKey": "9ajPPS37gMeXP_64uhIlvslHq-5RTUGjdYufPA2md1k",
+      "kekHex": "64c947474a9030f831f771a47655f0424124375f7df79372491377be67f9a6d9",
+      "wrappedAccountKey": "5OTk5OTk5OTk5OTk1x3qJmwtTBrotBmYJ0GXYV6ocOB4Xtce/yOmforGW08Mstw96lUn6+HISsuUBLtb"
+    },
+    {
+      "name": "unicode-nfkc",
+      "password": "pässwörd ① ﬁ — O‘zbekiston 🚀",
+      "normalizedPassword": "pässwörd 1 fi — O‘zbekiston 🚀",
+      "masterKeyHex": "599b7dd6190895b57c35bdfacd267084a416729c049fac8cc5a8f420666371f0",
+      "authKey": "MDBIqaCvnUDo4YHaQ54PljALQhBRHE2wahD_b1V4FO4",
+      "kekHex": "0520af716167b188d5edd6a7ad1e8557c40e04c63c2e03bf10025608c162e57a",
+      "wrappedAccountKey": "5eXl5eXl5eXl5eXldza9Xqe3y0xThou9AH+80p+fwZ+7kEAXZztvXGFodH9RJqLTXTUHXww0rrpNSDMi"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+# ClipSync for iPhone
+
+Native SwiftUI app: sign in (password, UzDevid-free for now, or a pairing QR), Home with the recent clips,
+send the clipboard or a file, Settings, a **Share extension** (Share → ClipSync from Safari, Photos, Files…) and a
+**Shortcuts action** "Send Clipboard" (Back Tap, Action Button, Siri).
+
+iOS does not let any app watch the clipboard in the background, so sending is always something you do: the button,
+Share, the Shortcuts action, or the prompt when the app opens. Receiving works while the app is open (pull to refresh).
+
+## Layout
+- `ClipSyncCore/` Swift package, no UI. Crypto, account keys, blob format, file-name rules, API, sync.
+  Checked against `tests/vectors/*.json`, the same files the web page, the Mac agent and Android use.
+- `App/`, `ShareExtension/` the app and the extension. `project.yml` is the XcodeGen description.
+
+## Build
+```
+brew install xcodegen
+cd ios && xcodegen && open ClipSync.xcodeproj
+```
+1. Pick your **Team** for both targets (Signing & Capabilities). Bundle ids are `uz.joinlab.clipsync` and `uz.joinlab.clipsync.share`;
+   change them to your own if they are taken.
+2. The app and the extension need the same **App Group** (`group.uz.joinlab.clipsync`) and **Keychain Sharing** group
+   (`uz.joinlab.clipsync.shared`). The entitlement files already list them; Xcode registers them when you select a team.
+3. Run on an iPhone or on the simulator (the camera QR scan needs a real phone; sign in with the password on the simulator).
+
+## Tests
+`cd ios/ClipSyncCore && swift test`. After changing `tests/vectors`, copy them: `cp ../../tests/vectors/*.json Tests/ClipSyncCoreTests/vectors/`.
+CI (`.github/workflows/ios.yml`) runs the tests and an unsigned simulator build on every push to `ios/`.
+
+## Known limits
+- Devices register as kind `other` (the server has no `ios` kind yet).
+- Text and files up to 25 MB; no offline queue (a failed send shows the error, send again).
+- Argon2id comes from the Argon2Swift package; `testAccount` is the check that it matches the other clients.
+- No App Store setup: for TestFlight you need the Apple Developer Program.

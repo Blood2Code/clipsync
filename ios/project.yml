@@ -1,0 +1,40 @@
+# Generate the Xcode project with:  brew install xcodegen && xcodegen && open ClipSync.xcodeproj
+# Set your own team under Signing & Capabilities (or DEVELOPMENT_TEAM below) before running on a device.
+name: ClipSync
+options:
+  bundleIdPrefix: uz.joinlab
+  deploymentTarget: { iOS: "16.0" }
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_TEAM: ""
+packages:
+  ClipSyncCore:
+    path: ClipSyncCore
+targets:
+  ClipSync:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: ClipSyncCore
+      - target: ShareExtension
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: uz.joinlab.clipsync
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/ClipSync.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources: [ShareExtension]
+    dependencies:
+      - package: ClipSyncCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: uz.joinlab.clipsync.share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements

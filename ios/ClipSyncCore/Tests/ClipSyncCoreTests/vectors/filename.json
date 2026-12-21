@@ -1,0 +1,229 @@
+{
+  "maxBytes": 120,
+  "vectors": [
+    {
+      "input": "report.pdf",
+      "expected": "report.pdf"
+    },
+    {
+      "input": "photo 1.JPG",
+      "expected": "photo 1.JPG"
+    },
+    {
+      "input": "../../etc/passwd",
+      "expected": "_.._etc_passwd"
+    },
+    {
+      "input": "..\\..\\Windows\\system32\\cmd.exe",
+      "expected": "_.._Windows_system32_cmd.exe.download"
+    },
+    {
+      "input": "/absolute/path.txt",
+      "expected": "_absolute_path.txt"
+    },
+    {
+      "input": "C:\\Users\\x\\a.doc",
+      "expected": "C__Users_x_a.doc"
+    },
+    {
+      "input": ".bashrc",
+      "expected": "bashrc"
+    },
+    {
+      "input": "...",
+      "expected": "file"
+    },
+    {
+      "input": "  spaced name.txt  ",
+      "expected": "spaced name.txt"
+    },
+    {
+      "input": "trailing dot.",
+      "expected": "trailing dot"
+    },
+    {
+      "input": "a:b*c?d\"e<f>g|h.txt",
+      "expected": "a_b_c_d_e_f_g_h.txt"
+    },
+    {
+      "input": "tab\tand\nnewline.txt",
+      "expected": "tab_and_newline.txt"
+    },
+    {
+      "input": "nul.txt",
+      "expected": "_nul.txt"
+    },
+    {
+      "input": "CON",
+      "expected": "_CON"
+    },
+    {
+      "input": "com1",
+      "expected": "_com1"
+    },
+    {
+      "input": "LPT9.log",
+      "expected": "_LPT9.log"
+    },
+    {
+      "input": "conn.txt",
+      "expected": "conn.txt"
+    },
+    {
+      "input": "setup.exe",
+      "expected": "setup.exe.download"
+    },
+    {
+      "input": "Run Me.BAT",
+      "expected": "Run Me.BAT.download"
+    },
+    {
+      "input": "script.sh",
+      "expected": "script.sh.download"
+    },
+    {
+      "input": "archive.tar.gz",
+      "expected": "archive.tar.gz"
+    },
+    {
+      "input": "noextension",
+      "expected": "noextension"
+    },
+    {
+      "input": "",
+      "expected": "file"
+    },
+    {
+      "input": "   ",
+      "expected": "file"
+    },
+    {
+      "input": "привет мир.txt",
+      "expected": "привет мир.txt"
+    },
+    {
+      "input": "日本語のファイル.pdf",
+      "expected": "日本語のファイル.pdf"
+    },
+    {
+      "input": "emoji 🚀.png",
+      "expected": "emoji 🚀.png"
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf",
+      "expected": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.pdf"
+    },
+    {
+      "input": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.txt",
+      "expected": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.txt"
+    },
+    {
+      "input": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+      "expected": "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀"
+    },
+    {
+      "input": "a.exe.txt",
+      "expected": "a.exe.txt"
+    },
+    {
+      "input": "a.txt.exe",
+      "expected": "a.txt.exe.download"
+    },
+    {
+      "input": ".exe",
+      "expected": "exe"
+    },
+    {
+      "input": "name.EXE.",
+      "expected": "name.EXE.download"
+    },
+    {
+      "input": "invoice‮fdp.exe",
+      "expected": "invoice_fdp.exe.download"
+    },
+    {
+      "input": "a​b.txt",
+      "expected": "a_b.txt"
+    },
+    {
+      "input": "‮gpj.exe",
+      "expected": "_gpj.exe.download"
+    },
+    {
+      "input": "xy.txt",
+      "expected": "x_y.txt"
+    },
+    {
+      "input": "name ",
+      "expected": "name"
+    },
+    {
+      "input": " 　hidden.txt",
+      "expected": "hidden.txt"
+    },
+    {
+      "input": "bom﻿.sh",
+      "expected": "bom_.sh.download"
+    },
+    {
+      "input": "doc.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "expected": "doc.eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe.download"
+    },
+    {
+      "input": "con                                                                                                                                  x",
+      "expected": "_con"
+    },
+    {
+      "input": "nul                                                                                                                                  .txt",
+      "expected": "_nul                                                                                                                 .txt"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sh",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sh.download"
+    },
+    {
+      "input": "COM¹.txt",
+      "expected": "_COM¹.txt"
+    },
+    {
+      "input": "lpt².log",
+      "expected": "_lpt².log"
+    },
+    {
+      "input": "tool.py",
+      "expected": "tool.py.download"
+    },
+    {
+      "input": "a.pif",
+      "expected": "a.pif.download"
+    },
+    {
+      "input": "a.rpm",
+      "expected": "a.rpm.download"
+    },
+    {
+      "input": "a.wsh",
+      "expected": "a.wsh.download"
+    },
+    {
+      "input": "setup.MSI",
+      "expected": "setup.MSI.download"
+    },
+    {
+      "input": "photo.iso",
+      "expected": "photo.iso.download"
+    },
+    {
+      "input": "macro.docm",
+      "expected": "macro.docm.download"
+    },
+    {
+      "input": "readme.md",
+      "expected": "readme.md"
+    }
+  ]
+}

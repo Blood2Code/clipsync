@@ -1,0 +1,23 @@
+name: ios
+on:
+  push:
+    paths: ["ios/**", "tests/vectors/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "tests/vectors/**"]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test vectors are in sync
+        run: for f in tests/vectors/*.json; do cmp "$f" "ios/ClipSyncCore/Tests/ClipSyncCoreTests/vectors/$(basename "$f")"; done
+      - name: Core tests (crypto, Argon2id, blob, file names against the shared vectors)
+        working-directory: ios/ClipSyncCore
+        run: swift test
+      - name: Build the app and the Share extension (simulator, unsigned)
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen
+          xcodebuild -project ClipSync.xcodeproj -scheme ClipSync -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tail -40
