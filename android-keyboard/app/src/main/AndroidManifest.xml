@@ -74,7 +74,8 @@ SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-only
         <activity android:name="helium314.keyboard.clipsync.ProcessTextActivity"
             android:exported="true" android:excludeFromRecents="true"
             android:label="@string/clipsync_send_text" android:theme="@style/clipsync_invisible">
-            <intent-filter>
+            <!-- priority orders the selection menu; Android ignores it for ordinary apps on many versions, but it costs nothing -->
+            <intent-filter android:priority="100">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
