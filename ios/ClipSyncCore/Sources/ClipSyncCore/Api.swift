@@ -77,7 +77,7 @@ public struct Api {
         return (t, g)
     }
 
-    public struct Me { public let username, wrappedAccountKey, groupId, groupName, wrappedGroupKey: String }
+    public struct Me { public let username, wrappedAccountKey, groupId, groupName, wrappedGroupKey: String; public var deviceId: String = "" }
 
     public func me() async throws -> Me {
         let (s, d) = try await run(request("/api/me"))
@@ -85,7 +85,7 @@ public struct Api {
         let j = object(d)
         guard s == 200, let u = j["username"] as? String, let w = j["wrappedAccountKey"] as? String, let g = j["group"] as? [String: Any],
               let id = g["id"] as? String, let name = g["name"] as? String, let gk = g["wrappedKey"] as? String else { throw ApiError(message(d, s)) }
-        return Me(username: u, wrappedAccountKey: w, groupId: id, groupName: name, wrappedGroupKey: gk)
+        return Me(username: u, wrappedAccountKey: w, groupId: id, groupName: name, wrappedGroupKey: gk, deviceId: j["deviceId"] as? String ?? "")
     }
 
     public struct ServerClip { public let id, payload, createdAt: String }
@@ -123,5 +123,49 @@ public struct Api {
         case 404: throw ApiError("The file expired and was removed from the server")
         default: throw ApiError("Server answered HTTP \(s)")
         }
+    }
+}
+
+// Calls the SDK needs beyond what the iOS app uses.
+extension Api {
+    /// Creates an account. The caller derived every value from the password; the server sees none of the secrets.
+    public func register(username: String, salt: String, authKey: String, wrappedAccountKey: String, groupName: String,
+                         wrappedGroupKey: String, deviceName: String) async throws -> (token: String, groupId: String) {
+        let (s, d) = try await send("/api/auth/register", method: "POST", json: [
+            "username": username, "salt": salt, "authKey": authKey, "wrappedAccountKey": wrappedAccountKey, "groupName": groupName,
+            "wrappedGroupKey": wrappedGroupKey, "deviceName": deviceName, "kind": "other"])
+        let j = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any]) ?? [:]
+        guard s == 201, let t = j["token"] as? String, let g = j["groupId"] as? String else { throw ApiError(Self.errorText(d, s)) }
+        return (t, g)
+    }
+
+    /// A one-time code (5 minutes) that another device can claim.
+    public func pairStart() async throws -> String {
+        let (s, d) = try await send("/api/pair/start", method: "POST", json: nil)
+        if s == 401 { throw ApiError("Signed out", unauthorized: true) }
+        guard s == 200 || s == 201, let c = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["code"] as? String else { throw ApiError(Self.errorText(d, s)) }
+        return c
+    }
+
+    public func deleteDevice(id: String) async throws {
+        let (s, d) = try await send("/api/devices/\(id)", method: "DELETE", json: nil)
+        if s == 401 { throw ApiError("Signed out", unauthorized: true) }
+        guard (200...299).contains(s) else { throw ApiError(Self.errorText(d, s)) }
+    }
+
+    private func send(_ path: String, method: String, json: [String: Any]?) async throws -> (Int, Data) {
+        var r = URLRequest(url: URL(string: server + path)!, timeoutInterval: 30)
+        r.httpMethod = method
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let t = token { r.setValue("Bearer \(t)", forHTTPHeaderField: "Authorization") }
+        if let json { r.httpBody = try? JSONSerialization.data(withJSONObject: json); r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: r)
+            return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data)
+        } catch { throw ApiError("Cannot reach the server: \(error.localizedDescription)") }
+    }
+
+    static func errorText(_ d: Data, _ status: Int) -> String {
+        ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["message"] as? String ?? "Server answered HTTP \(status)"
     }
 }
