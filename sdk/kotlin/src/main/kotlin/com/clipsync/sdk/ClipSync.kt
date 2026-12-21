@@ -118,12 +118,27 @@ class ClipSync private constructor(s: Session, private val http: HttpClient) {
             is Content.Image -> c.meta.blob
             is Content.Text -> throw ClipSyncException("Text clips have no file to download")
         }
+        // never trust the server with memory: stop reading past the largest blob a clip can announce
+        val limit = Blob.maxBlobBytes(Blob.MAX_FILE_BYTES) + 1024
         val res = try {
-            http.send(request("/api/blobs/$blobId").GET().build(), HttpResponse.BodyHandlers.ofByteArray())
+            http.send(request("/api/blobs/$blobId").GET().build(), HttpResponse.BodyHandlers.ofInputStream())
         } catch (e: IOException) { throw unreachable(e) }
+        val body = res.body().use { s ->
+            val declared = res.headers().firstValueAsLong("content-length").orElse(-1)
+            if (declared > limit) throw ClipSyncException("The file is larger than expected")
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = try { s.read(buf) } catch (e: IOException) { throw unreachable(e) }
+                if (n < 0) break
+                if (out.size() + n > limit) throw ClipSyncException("The file is larger than expected")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
         if (res.statusCode() == 404) throw ClipSyncException("The file expired and was removed from the server", 404)
-        if (res.statusCode() != 200) throw failure(res.statusCode(), res.body())
-        return try { Blob.open(groupKey, blobId, res.body()) } catch (e: Blob.BlobException) { throw ClipSyncException(e.message ?: "damaged file") }
+        if (res.statusCode() != 200) throw failure(res.statusCode(), body)
+        return try { Blob.open(groupKey, blobId, body) } catch (e: Blob.BlobException) { throw ClipSyncException(e.message ?: "damaged file") }
     }
 
     /** Live clips from the other devices of the group. Reconnects by itself; close the result to stop. */

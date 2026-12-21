@@ -249,7 +249,24 @@ export class ClipSync {
       .catch((e: unknown) => { throw new ClipSyncError(`Cannot reach the server: ${(e as Error).message}`); });
     if (res.status === 404) throw new ClipSyncError('The file expired and was removed from the server', 404);
     if (!res.ok) throw await failure(res);
-    return openBlob(this.groupKeyBytes, blobId, new Uint8Array(await res.arrayBuffer()));
+    // never trust the server with memory: stop reading past the largest blob a clip can announce
+    const limit = MAX_FILE_BYTES + 1024 + 64 * 1024;
+    if (Number(res.headers.get('content-length') ?? 0) > limit) throw new ClipSyncError('The file is larger than expected');
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = res.body?.getReader();
+    if (!reader) throw new ClipSyncError('The server sent no data');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > limit) { await reader.cancel(); throw new ClipSyncError('The file is larger than expected'); }
+      chunks.push(value);
+    }
+    const all = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) { all.set(c, pos); pos += c.length; }
+    return openBlob(this.groupKeyBytes, blobId, all);
   }
 
   /** The file name of a file clip made safe to save under (never use the sender's name as it is). */
