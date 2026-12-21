@@ -39,6 +39,30 @@ jobs:
           path: agent/target/release/${{ matrix.bin }}
           if-no-files-found: error
 
+      - name: Windows installer (ClipSync-Setup.exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /DAppVersion=0.1.0 "/DSourceExe=$PWD\target\release\clipsync-agent.exe" "/DOutDir=$PWD\..\build\windows" packaging\windows\clipsync.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ClipSync-windows-setup
+          path: build/windows/ClipSync-Setup.exe
+          if-no-files-found: error
+      - name: Linux package (.deb)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: scripts/package-linux.sh agent/target/release/clipsync-agent build/linux
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ClipSync-linux-deb
+          path: build/linux/*.deb
+          if-no-files-found: error
       - name: macOS app and installer (.dmg)
         if: runner.os == 'macOS'
         working-directory: .
