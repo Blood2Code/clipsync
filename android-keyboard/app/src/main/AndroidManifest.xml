@@ -143,10 +143,7 @@ SPDX-License-Identifier: Apache-2.0 AND GPL-3.0-only
                 android:icon="@mipmap/ic_launcher"
                 android:windowSoftInputMode="adjustResize"
                 android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- no launcher icon: ClipSync's own icon is the only one; keyboard settings open from ClipSync > Settings -->
         </activity>
 
         <!-- separate activity that's used internally, only necessary in case the launcher icon is disabled on Android < 10 -->

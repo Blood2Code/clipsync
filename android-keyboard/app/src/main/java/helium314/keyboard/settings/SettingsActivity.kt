@@ -105,8 +105,10 @@ open class SettingsActivity : ComponentActivity(), SharedPreferences.OnSharedPre
                     val crashReports by crashReportFiles.collectAsState()
                     val crashFilePicker = filePicker { saveCrashReports(it) }
                     var showWelcomeWizard by rememberSaveable { mutableStateOf(
-                        !UncachedInputMethodManagerUtils.isThisImeCurrent(this, imm)
-                                || !UncachedInputMethodManagerUtils.isThisImeEnabled(this, imm)
+                        // the setup wizard only appears when asked for ("Use the ClipSync keyboard"), never on its own
+                        intent.getBooleanExtra("clipsync_setup", false)
+                                && (!UncachedInputMethodManagerUtils.isThisImeCurrent(this, imm)
+                                || !UncachedInputMethodManagerUtils.isThisImeEnabled(this, imm))
                     ) }
                     if (spellchecker)
                         Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->

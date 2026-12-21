@@ -65,6 +65,12 @@
                         <Button android:id="@+id/clipsync_save" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="10dp" android:background="@drawable/cs_secondary" android:paddingHorizontal="20dp" android:text="@string/clipsync_save" android:textColor="#14181F" android:textAllCaps="false" />
                     </LinearLayout>
                 </LinearLayout>
+                <TextView style="@style/cs_section" android:text="@string/clipsync_sec_keyboard" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">
+                    <Button android:id="@+id/clipsync_pick_keyboard" android:layout_width="match_parent" android:layout_height="52dp" android:background="@null" android:gravity="start|center_vertical" android:paddingHorizontal="16dp" android:text="@string/clipsync_pick_keyboard" android:textColor="#14181F" android:textSize="16sp" android:textAllCaps="false" />
+                    <Button android:id="@+id/clipsync_keyboard_settings" android:layout_width="match_parent" android:layout_height="52dp" android:background="@null" android:gravity="start|center_vertical" android:paddingHorizontal="16dp" android:text="@string/clipsync_keyboard_settings" android:textColor="#14181F" android:textSize="16sp" android:textAllCaps="false" />
+                    <Button android:id="@+id/clipsync_use_keyboard" android:layout_width="match_parent" android:layout_height="52dp" android:background="@null" android:gravity="start|center_vertical" android:paddingHorizontal="16dp" android:text="@string/clipsync_use_keyboard" android:textColor="#0A5FD0" android:textSize="16sp" android:textAllCaps="false" />
+                </LinearLayout>
                 <TextView style="@style/cs_section" android:text="@string/clipsync_sec_account" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">
                     <TextView android:id="@+id/cs_account" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="16dp" android:textSize="15sp" android:textColor="#14181F" />

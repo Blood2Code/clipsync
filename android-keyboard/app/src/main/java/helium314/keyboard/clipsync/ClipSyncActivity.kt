@@ -114,6 +114,16 @@ class ClipSyncActivity : ComponentActivity() {
                 runOnUiThread { toast(if (outcome is SendOutcome.Rejected) outcome.reason else getString(R.string.clipsync_toast_sent)); loadRecent() }
             }
         }
+        // the keyboard is optional: nothing here changes the active keyboard unless the user taps it
+        findViewById<View>(R.id.clipsync_pick_keyboard).setOnClickListener {
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker()
+        }
+        findViewById<View>(R.id.clipsync_keyboard_settings).setOnClickListener {
+            startActivity(Intent(this, helium314.keyboard.settings.SettingsActivity::class.java))
+        }
+        findViewById<View>(R.id.clipsync_use_keyboard).setOnClickListener {
+            startActivity(Intent(this, helium314.keyboard.settings.SettingsActivity::class.java).putExtra("clipsync_setup", true))
+        }
         findViewById<View>(R.id.clipsync_battery).setOnClickListener {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
