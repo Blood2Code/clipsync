@@ -12,7 +12,11 @@
 <body>
   <header>
     <h1><span class="logo" aria-hidden="true"></span>ClipSync</h1>
-    <nav class="topnav"><a href="#guide">Guide</a></nav>
+    <nav class="topnav">
+      <a id="navGuide" href="#guide">Guide</a>
+      <a id="navClips" href="/" hidden>Clips</a>
+      <a id="navProfile" href="/profile" hidden>Profile</a>
+    </nav>
     <span id="status" class="bad">offline</span>
   </header>
   <p id="error" role="alert" hidden></p>
@@ -52,8 +56,19 @@
       <button id="desktopOfferBtn" type="button">Open ClipSync on this computer</button>
       <button id="desktopOfferSkip" type="button" class="link">Not now</button>
     </div>
-    <p class="hint">Signed in as <b id="who"></b> · this device is in <b id="myGroup"></b></p>
+    <div id="drop" class="drop" tabindex="0">
+      <span>Paste (⌘V / Ctrl+V), drop or <label class="link">choose<input id="pick" type="file" hidden></label> an image (up to 10 MB) or any file (up to 25 MB) to send it to <b id="myGroup"></b></span>
+      <progress id="up" max="1" value="0" hidden></progress>
+    </div>
+    <p id="empty" hidden>No clips yet. Copy something on one of your devices.</p>
+    <ul id="list" class="cliplist"></ul>
+  </section>
 
+  <section id="profile" hidden>
+    <h2>Profile</h2>
+    <p class="hint">Signed in as <b id="who"></b></p>
+
+    <h3 class="g-h">Add a device</h3>
     <div id="pairBox">
       <button id="pairBtn" type="button">Pair phone (show QR)</button>
       <button id="desktopBtn" type="button">Connect desktop app</button>
@@ -63,24 +78,17 @@
       </div>
     </div>
 
-    <h2>Devices</h2>
+    <h3 class="g-h">Devices</h3>
     <p class="hint">Devices in the same group share one clipboard. Move a device to another group to separate it.</p>
     <ul id="devices"></ul>
 
-    <h2>Groups</h2>
+    <h3 class="g-h">Groups</h3>
     <ul id="groups"></ul>
     <form id="groupForm" class="inline">
       <input id="groupName" maxlength="60" placeholder="New group name" required>
       <button type="submit">Add group</button>
     </form>
 
-    <h2>Clips in this group</h2>
-    <div id="drop" class="drop" tabindex="0">
-      <span>Paste (⌘V / Ctrl+V), drop or <label class="link">choose<input id="pick" type="file" hidden></label> an image (up to 10 MB) or any file (up to 25 MB) to send it to this group</span>
-      <progress id="up" max="1" value="0" hidden></progress>
-    </div>
-    <p id="empty" hidden>No clips yet. Copy something on one of your devices.</p>
-    <ul id="list"></ul>
     <footer>
       <button id="logout" class="secondary">Sign out</button>
     </footer>

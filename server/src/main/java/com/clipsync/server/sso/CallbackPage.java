@@ -3,9 +3,9 @@ package com.clipsync.server.sso;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 
-/** UzDevid ID sends the browser back to /auth-callback: serve the same single page, which finishes the sign-in. */
+/** One single page serves every address the browser can land on: /auth-callback (back from UzDevid ID) and /profile. */
 @Controller
 public class CallbackPage {
-    @GetMapping("/auth-callback")
+    @GetMapping({"/auth-callback", "/profile"})
     public String callback() { return "forward:/index.html"; }
 }

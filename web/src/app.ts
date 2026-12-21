@@ -64,11 +64,27 @@ function setStatus(text: string, ok: boolean): void {
   el.className = ok ? 'ok' : 'bad';
 }
 
+/** Two signed-in pages share one document: "/" (the clips) and "/profile" (account, devices, groups). */
+function onProfile(): boolean { return location.pathname === '/profile'; }
+
 function render(): void {
   const loggedIn = !!token;
   $('login').hidden = loggedIn;
-  $('main').hidden = !loggedIn;
-  if (!loggedIn) hideQr();
+  $('guide').hidden = loggedIn; // the guide belongs to the landing page
+  $('main').hidden = !loggedIn || onProfile();
+  $('profile').hidden = !loggedIn || !onProfile();
+  $('navGuide').hidden = loggedIn;
+  $('navClips').hidden = !loggedIn;
+  $('navProfile').hidden = !loggedIn;
+  $('navClips').classList.toggle('current', loggedIn && !onProfile());
+  $('navProfile').classList.toggle('current', loggedIn && onProfile());
+  if (!loggedIn || !onProfile()) hideQr();
+}
+
+/** In-page navigation for the two links, so the socket and the unlocked keys stay put. */
+function go(path: string): void {
+  if (location.pathname !== path) history.pushState(null, '', path);
+  render();
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -652,6 +668,11 @@ async function init(): Promise<void> {
     sessionStorage.removeItem(LS_CONNECT);
     $('desktopOffer').hidden = true;
   });
+
+  for (const [id, path] of [['navClips', '/'], ['navProfile', '/profile']] as const) {
+    $(id).addEventListener('click', (e) => { e.preventDefault(); go(path); });
+  }
+  window.addEventListener('popstate', render);
 
   rememberDesktopRequest();
   render();
