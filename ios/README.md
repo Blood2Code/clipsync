@@ -30,5 +30,5 @@ CI (`.github/workflows/ios.yml`) runs the tests and an unsigned simulator build 
 ## Known limits
 - Devices register as kind `other` (the server has no `ios` kind yet).
 - Text and files up to 25 MB; no offline queue (a failed send shows the error, send again).
-- Argon2id comes from the Argon2Swift package; `testAccount` is the check that it matches the other clients.
+- Argon2id is written in plain Swift (`Argon.swift`, no native dependency). It matches the master keys in `tests/vectors/account.json` and takes about 0.2 s on a Mac.
 - No App Store setup: for TestFlight you need the Apple Developer Program.
