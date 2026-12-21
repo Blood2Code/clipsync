@@ -23,11 +23,15 @@ public record AppProperties(
         @DefaultValue("268435456") long groupBlobQuotaBytes,
         /** Total encrypted blob bytes one account may hold across all its groups. */
         @DefaultValue("536870912") long userBlobQuotaBytes,
+        /** The operator's own login for /admin: a username and a password (12+ characters), nothing else. Admin is off unless both are set. */
+        @DefaultValue("") String adminUsername,
+        @DefaultValue("") String adminPassword,
         /** UzDevid ID single sign-on. Off unless the client id and secret are set. */
         @DefaultValue("") String ssoClientId,
         @DefaultValue("") String ssoClientSecret,
         @DefaultValue("https://clipboard.joinlab.uz/auth-callback") String ssoRedirectUri,
         @DefaultValue("https://auth.uzdevid.com/") String ssoAuthorizationEndpoint,
         @DefaultValue("https://api.uzdevid.com/id/auth/oauth/token") String ssoTokenEndpoint) {
+    public boolean adminEnabled() { return !adminUsername.isBlank() && adminPassword.length() >= 12; }
     public boolean ssoEnabled() { return !ssoClientId.isBlank() && !ssoClientSecret.isBlank(); }
 }

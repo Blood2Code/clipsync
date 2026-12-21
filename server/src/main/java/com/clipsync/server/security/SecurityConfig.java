@@ -23,7 +23,7 @@ public class SecurityConfig {
     PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
 
     @Bean
-    SecurityFilterChain chain(HttpSecurity http, DeviceRepository devices, AppProperties props) throws Exception {
+    SecurityFilterChain chain(HttpSecurity http, DeviceRepository devices, AppProperties props, com.clipsync.server.admin.AdminAuth adminAuth) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable) // bearer tokens only, no cookies
                 .cors(Customizer.withDefaults())
@@ -41,11 +41,14 @@ public class SecurityConfig {
                         .frameOptions(f -> f.deny()))
                 .authorizeHttpRequests(a -> a
                         .requestMatchers("/api/auth/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/admin/login").permitAll()
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN") // a device token never gets this role
                         .requestMatchers(HttpMethod.POST, "/api/pair/claim").permitAll()
                         .requestMatchers("/ws").permitAll() // authenticates itself with its first frame
                         .requestMatchers("/api/**").authenticated()
                         .anyRequest().permitAll()) // static web UI
                 .addFilterBefore(new BodyLimitFilter(props.maxPayloadBytes() + 4096L, props.maxBlobBytes()), UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new com.clipsync.server.admin.AdminTokenFilter(adminAuth), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new TokenAuthFilter(devices), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

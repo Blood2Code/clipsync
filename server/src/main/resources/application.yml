@@ -23,6 +23,8 @@ clipsync:
   auth-window: ${AUTH_WINDOW:15m}
   salt-pepper: ${SALT_PEPPER:}
   blob-dir: ${BLOB_DIR:blobs}
+  admin-username: ${ADMIN_USERNAME:}
+  admin-password: ${ADMIN_PASSWORD:}
   max-blob-bytes: ${MAX_BLOB_BYTES:26226688}
   group-blob-quota-bytes: ${GROUP_BLOB_QUOTA_BYTES:268435456}
   user-blob-quota-bytes: ${USER_BLOB_QUOTA_BYTES:536870912}

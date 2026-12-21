@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>ClipSync admin</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header><h1>ClipSync admin</h1><nav class="topnav"><a id="out" href="#" hidden>Sign out</a></nav></header>
+  <main class="admin">
+    <section id="signin" class="card">
+      <h2>Sign in</h2>
+      <form id="form">
+        <label>Username <input id="u" autocomplete="username" required></label>
+        <label>Password <input id="p" type="password" autocomplete="current-password" required></label>
+        <button class="btn" type="submit">Sign in</button>
+        <p id="err" class="error" hidden></p>
+      </form>
+    </section>
+    <section id="panel" hidden>
+      <div id="stats" class="stats"></div>
+      <div class="card">
+        <div class="admin-bar"><input id="q" placeholder="Search username" aria-label="Search username"><span id="count" class="dl-meta"></span></div>
+        <table class="admin-table"><thead><tr><th>Username</th><th>Created</th><th>Devices</th><th>Last seen</th><th>Files</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+      <p class="dl-foot">The console can count and remove accounts. It cannot read anything: clips are encrypted on the users' devices.</p>
+    </section>
+  </main>
+  <script type="module" src="/js/admin.js"></script>
+</body>
+</html>
