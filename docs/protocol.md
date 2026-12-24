@@ -90,7 +90,45 @@ Connect to `wss://<server>/ws`. First frame **from you**: `{"type":"auth","token
 Send `{"type":"ping"}` about every 25 seconds. Reconnect with exponential backoff (1 s doubling up to 30 s); on a `401`-like close
 (the token was revoked) stop and sign in again.
 
-## 5. Checklist for a new client
+## 5. Same-network sync (optional)
+
+Devices of one group on the same network can exchange clips directly. The server is still needed to sign in and pair, for
+the web page, and as the fallback; nothing here replaces it. Clips are the same encrypted `payload` strings as above, so
+a client that already encrypts and decrypts clips only needs a new transport. Reference: [`agent/src/lan.rs`](../agent/src/lan.rs).
+Text clips travel directly; images and files are announced directly but their blobs are still fetched from the server.
+
+**Discovery (mDNS / DNS-SD).** Advertise and browse `_clipsync._tcp.local.` with TXT records
+`t` = `base64url(HKDF-SHA256(groupKey, salt = 32 zero bytes, info = "clipsync/v2/lan-id")[0..9])` (same for all devices of the
+group, reveals nothing about the key), `d` = your device id for this run (`[A-Za-z0-9-]{1,64}`, random), `v` = `1`.
+Ignore services whose `t` differs and your own `d`. **The device with the smaller `d` (string comparison) dials**; the other
+only listens. If both dial anyway, keep the connection opened by the smaller id.
+
+**Transport.** Plain WebSocket (`ws://ip:port/`), text frames of JSON, at most 2 MiB each. The payloads are encrypted; the
+handshake below proves both sides hold the group key.
+
+**Handshake.** `lanKey = HKDF-SHA256(groupKey, salt = 32 zero bytes, info = "clipsync/v2/lan-auth")`.
+`mac(label, a, b, c, d) = base64url(HMAC-SHA256(lanKey, label || for each part: uint32_be(len) || part))`.
+
+| From | Frame |
+|---|---|
+| listener | `{"type":"hello","v":1,"nonce":SN,"id":LID}` (SN: 16 random bytes, base64url) |
+| dialer | `{"type":"auth","nonce":CN,"id":DID,"mac":mac("clipsync-lan-client", SN, CN, DID, LID)}` |
+| listener | `{"type":"ready","mac":mac("clipsync-lan-server", SN, CN, DID, LID)}` |
+
+Each side verifies the other's MAC in constant time and closes on a mismatch, a wrong `v`, an invalid id, or no answer within
+5 seconds. Allow only a few half-open connections at once.
+
+**After the handshake.** Right away each side sends `{"type":"recent","clips":[ClipDto, ...]}` (its last 10, newest first;
+`ClipDto` is `{id, payload, createdAt}` as in section 3), so a device that was asleep catches up. Then:
+`{"type":"clip","clip":ClipDto}` for every new clip, `{"type":"ping"}` every 25 s; close after 75 s of silence.
+Deduplicate by clip id (the server may deliver the same clip too). Of a `recent` list, write only the newest to the clipboard,
+and only if it is under 60 seconds old; show the rest in the history.
+
+**What the network can do.** An attacker on the same Wi-Fi can see that a device exists and open a connection, but gets
+nothing before the handshake; cannot read clips or forge one (AES-GCM under the group key); may drop frames or replay them
+(replays are ignored by id).
+
+## 6. Checklist for a new client
 
 1. Pass every file in `tests/vectors` (crypto, account, blob, filename).
 2. Refuse weaker-than-default Argon2 parameters and non-https servers (except localhost).

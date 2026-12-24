@@ -19,6 +19,9 @@ pub struct Config {
     pub send_mac_clipboard: bool,
     /// The one-time question "share this computer's clipboard?" has been answered (the answer is `send_mac_clipboard`).
     pub share_asked: bool,
+    /// Sync directly with your other devices on the same network, without the server on the path.
+    /// Off until the user enables it: it opens a listening port while the app runs.
+    pub lan_sync: bool,
 }
 
 impl Default for Config {
@@ -32,6 +35,7 @@ impl Default for Config {
             autostart_initialized: false,
             send_mac_clipboard: false,
             share_asked: false,
+            lan_sync: false,
         }
     }
 }

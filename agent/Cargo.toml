@@ -12,6 +12,8 @@ base64 = "0.23.1"
 chrono = "0.4.46"
 futures-util = "0.3.34"
 hkdf = "0.13.0"
+hmac = "0.13.0"
+mdns-sd = "0.13"
 image = "0.25.10"
 keyring = "4.2.0"
 qrcode = "0.15.0"
@@ -21,7 +23,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 tao = "0.38.0"
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 tray-icon = "0.28.0"
 unicode-normalization = "0.1.26"

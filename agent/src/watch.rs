@@ -98,6 +98,8 @@ pub struct Params {
     pub token: String,
     pub key: Key,
     pub max_clip_bytes: usize,
+    /// When set, clips also go straight to devices on this network (before the server is tried).
+    pub lan: Option<Arc<crate::lan::Lan>>,
 }
 
 pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
@@ -274,6 +276,10 @@ async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &
     }
     let id = uuid::Uuid::new_v4().to_string();
     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // devices on this network get it first and even if the server is down; the others dedupe by id
+    if let Some(lan) = &p.lan {
+        lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
+    }
     for attempt in 0..4u32 {
         match api::post_clip(&p.server_url, &p.token, &id, &payload, &created).await {
             PostOutcome::Sent | PostOutcome::Duplicate => return Sent::Ok,

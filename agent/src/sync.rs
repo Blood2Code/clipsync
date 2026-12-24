@@ -285,6 +285,28 @@ impl Ctx {
     }
 }
 
+/// Clips that arrive directly from devices on this network. Shares the dedupe state with [`run`], so a clip that also
+/// comes through the server is applied once.
+pub async fn run_lan(
+    p: Params,
+    sink: Arc<dyn ClipSink>,
+    tx: mpsc::UnboundedSender<Event>,
+    shared: SharedState,
+    mut incoming: mpsc::UnboundedReceiver<crate::lan::LanClip>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let ctx = Ctx { p, sink, tx, shared };
+    loop {
+        tokio::select! {
+            _ = stop.changed() => return,
+            clip = incoming.recv() => match clip {
+                Some(c) => { ctx.handle(&c.dto, c.apply); }
+                None => return,
+            },
+        }
+    }
+}
+
 enum Outcome {
     /// Connection worked for a while and then ended
     Ended,

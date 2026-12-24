@@ -5,6 +5,7 @@ use clipsync_agent::api;
 use clipsync_agent::config::{self, Config};
 use clipsync_agent::auth;
 use clipsync_agent::crypto::Key;
+use clipsync_agent::lan::{self, Lan};
 use clipsync_agent::pairing;
 use clipsync_agent::pasteboard::Pasteboard;
 use clipsync_agent::platform::{self, notify, open, prompt, set_autostart};
@@ -115,6 +116,7 @@ struct App {
     shared: SharedState,
     stop: Option<watch::Sender<bool>>,
     watch_stop: Option<watch::Sender<bool>>,
+    lan: Option<Arc<Lan>>,
     tray: Option<TrayIcon>,
     qr_dir: Option<PathBuf>,
     /// started by a clipsync:// link: do not also open the password form
@@ -148,6 +150,17 @@ impl App {
                 }
             }
         });
+        if self.cfg.lan_sync {
+            let (lan_tx, lan_rx) = mpsc::unbounded_channel();
+            let lan_cfg = lan::Config { group_key: self.key.unwrap(), device_id: uuid::Uuid::new_v4().simple().to_string() };
+            match self.rt.block_on(Lan::start(lan_cfg, lan_tx, true)) {
+                Ok(l) => {
+                    self.lan = Some(Arc::new(l));
+                    self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, stop_rx.clone()));
+                }
+                Err(e) => notify(&format!("Could not start syncing on this network: {e}")),
+            }
+        }
         self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
         self.stop = Some(stop_tx);
         self.status = Status::Connecting;
@@ -165,6 +178,7 @@ impl App {
             token: self.token.clone().unwrap(),
             key: self.key.unwrap(),
             max_clip_bytes: self.cfg.max_clip_bytes,
+            lan: self.lan.clone(),
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -188,6 +202,9 @@ impl App {
 
     fn stop_sync(&mut self) {
         self.stop_watch();
+        if let Some(l) = self.lan.take() {
+            l.stop();
+        }
         if let Some(s) = self.stop.take() {
             let _ = s.send(true);
         }
@@ -246,6 +263,7 @@ impl App {
         let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
         let _ = settings.append(&item("files", &format!("Received files: {}", platform::downloads_dir().display()), true));
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
+        let _ = settings.append(&CheckMenuItem::with_id("lan", "Sync directly on this network (opens a port)", true, self.cfg.lan_sync, None));
         if self.signed_in() {
             let _ = settings.append(&PredefinedMenuItem::separator());
             let _ = settings.append(&item("signout", &format!("Sign out (removes keys from the {})", platform::SECRET_STORE), true));
@@ -386,6 +404,11 @@ impl App {
                 self.cfg.paused = !self.cfg.paused;
                 self.save_cfg();
                 if self.cfg.paused { self.stop_sync(); } else { self.start_sync(); }
+            }
+            "lan" => {
+                self.cfg.lan_sync = !self.cfg.lan_sync;
+                self.save_cfg();
+                self.start_sync();
             }
             "sendmac" => {
                 self.cfg.send_mac_clipboard = !self.cfg.send_mac_clipboard;
@@ -600,6 +623,7 @@ fn main() {
         shared: sync::new_shared(),
         stop: None,
         watch_stop: None,
+        lan: None,
         tray: None,
         qr_dir: None,
         link_pending,
