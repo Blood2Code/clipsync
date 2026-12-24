@@ -1,0 +1,264 @@
+package com.clipsync.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
+/**
+ * Same-network sync, phone side: dials the Mac agents that [LanDiscovery] finds (a phone never listens or advertises),
+ * proves it holds the group key, and exchanges the same encrypted clips the server relays. See docs/protocol.md section 5.
+ *
+ * The server stays the path for sign-in, pairing, blobs and for devices that are not on this network; nothing here
+ * replaces it. Everything arriving here is untrusted input: sizes, times and ids are checked before the callbacks run.
+ */
+class LanClient(
+    groupKey: ByteArray,
+    /** A clip arrived (still encrypted). [apply] is false for old catch-up clips: show them, do not overwrite the clipboard. */
+    private val onClip: (id: String, payload: String, apply: Boolean) -> Unit,
+    /** A peer says this clip was deleted. */
+    private val onDeleted: (id: String) -> Unit = {},
+    private val onPeers: (count: Int) -> Unit = {},
+    val deviceId: String = LanProtocol.newDeviceId(),
+) {
+    private val authKey = LanProtocol.authKey(groupKey)
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "clipsync-lan").apply { isDaemon = true } }
+    private val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "clipsync-lan-timer").apply { isDaemon = true } }
+    private val peers = ConcurrentHashMap<String, Conn>()
+    private val dialing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val seen = LinkedHashSet<String>()
+    private val recent = ArrayDeque<Clip>()
+    @Volatile private var stopped = false
+
+    private class Clip(val id: String, val payload: String, val createdAt: String)
+
+    private inner class Conn(val ws: RawWebSocket, val peerId: String, val sendKey: ByteArray, val recvKey: ByteArray) {
+        private var sent = 0L
+        @Volatile var lastFrame = System.nanoTime()
+
+        @Synchronized
+        fun send(inner: String) {
+            ws.sendText(LanProtocol.seal(sendKey, sent, inner))
+            sent++
+        }
+    }
+
+    fun peerCount(): Int = peers.size
+
+    /** Dials a Mac found on the network. Does nothing if we are already connected to or dialling that address. */
+    fun connect(host: String, port: Int) {
+        if (stopped || port !in 1..65535) return
+        val address = "$host:$port"
+        if (!dialing.add(address)) return
+        pool.execute {
+            try {
+                run(host, port)
+            } catch (e: Exception) {
+                // refused, wrong key, timeout, closed: the caller's discovery retries
+            } finally {
+                dialing.remove(address)
+            }
+        }
+    }
+
+    /** Sends a clip we created to every connected Mac and remembers it for one that connects later. */
+    fun broadcast(id: String, payload: String, createdAt: String) {
+        remember(Clip(id, payload, createdAt))
+        sendAll(JSONObject().put("type", "clip").put("clip", JSONObject().put("id", id).put("payload", payload).put("createdAt", createdAt)).toString())
+    }
+
+    /** A clip was deleted here: stop offering it, refuse it if it comes back, tell the connected Macs. */
+    fun forget(id: String) {
+        if (forgetLocal(id)) sendAll(deletedFrame(id))
+    }
+
+    fun stop() {
+        stopped = true
+        peers.values.forEach { it.ws.close() }
+        peers.clear()
+        timer.shutdownNow()
+        pool.shutdownNow()
+    }
+
+    private fun sendAll(frame: String) {
+        for (c in peers.values) {
+            try {
+                c.send(frame)
+            } catch (e: Exception) {
+                c.ws.close()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- one connection
+
+    private fun run(host: String, port: Int) {
+        val ws = RawWebSocket(host, port)
+        var conn: Conn? = null
+        try {
+            ws.connect(HANDSHAKE_MS)
+            val hello = JSONObject(ws.readText())
+            val sn = hello.optString("nonce")
+            val sid = hello.optString("id")
+            if (hello.optString("type") != "hello" || hello.optInt("v") != LanProtocol.VERSION || sn.isEmpty() || sn.length > 64 ||
+                !LanProtocol.validDeviceId(sid) || sid == deviceId) return
+            val cn = LanProtocol.newNonce()
+            ws.sendText(
+                JSONObject().put("type", "auth").put("nonce", cn).put("id", deviceId)
+                    .put("mac", LanProtocol.clientMac(authKey, sn, cn, deviceId, sid)).toString()
+            )
+            val ready = JSONObject(ws.readText())
+            // the Mac proves it holds the group key too, so a stranger cannot make us trust it
+            if (ready.optString("type") != "ready" || !LanProtocol.same(LanProtocol.serverMac(authKey, sn, cn, deviceId, sid), ready.optString("mac"))) return
+            val keys = LanProtocol.sessionKeys(authKey, sn, cn, deviceId, sid)
+            val c = Conn(ws, sid, keys.dialerToListener, keys.listenerToDialer)
+            if (stopped || peers.putIfAbsent(sid, c) != null) return // one connection per device
+            conn = c
+            onPeers(peers.size)
+            ws.setReadTimeout(0)
+            val ping = timer.scheduleAtFixedRate({ runCatching { c.send("""{"type":"ping"}""") }.onFailure { ws.close() } }, PING_S, PING_S, TimeUnit.SECONDS)
+            // a peer that sends nothing authentic for IDLE_S is dropped, whatever else it sends
+            val watchdog = timer.scheduleAtFixedRate({
+                if (System.nanoTime() - c.lastFrame > TimeUnit.SECONDS.toNanos(IDLE_S)) ws.close()
+            }, 5, 5, TimeUnit.SECONDS)
+            try {
+                c.send(recentFrame())
+                var received = 0L
+                while (true) {
+                    val inner = LanProtocol.open(c.recvKey, received, ws.readText()) ?: break // anything but the next authentic frame ends it
+                    received++
+                    c.lastFrame = System.nanoTime()
+                    handle(c, inner)
+                }
+            } finally {
+                ping.cancel(false)
+                watchdog.cancel(false)
+            }
+        } finally {
+            ws.close()
+            if (conn != null && peers.remove(conn.peerId, conn)) onPeers(peers.size)
+        }
+    }
+
+    private fun handle(c: Conn, inner: String) {
+        val v = runCatching { JSONObject(inner) }.getOrNull() ?: return
+        when (v.optString("type")) {
+            "clip" -> {
+                val clip = v.optJSONObject("clip") ?: return
+                if (accept(clip, apply = true) == Accepted.DELETED) runCatching { c.send(deletedFrame(clip.optString("id"))) }
+            }
+            "deleted" -> {
+                val id = v.optString("id")
+                if (id.isNotEmpty() && id.length <= MAX_ID && forgetLocal(id)) {
+                    onDeleted(id)
+                    sendAll(deletedFrame(id))
+                }
+            }
+            "recent" -> {
+                // deletions first, so a clip deleted while we were away is not shown
+                v.optJSONArray("deleted")?.let { ids ->
+                    for (i in 0 until minOf(ids.length(), TOMBSTONES_SENT)) {
+                        val id = ids.optString(i)
+                        if (id.isNotEmpty() && id.length <= MAX_ID && forgetLocal(id)) onDeleted(id)
+                    }
+                }
+                val list = v.optJSONArray("clips") ?: return
+                // newest first on the wire; hand them over oldest first, and only the newest fresh one may touch the clipboard
+                for (i in minOf(list.length(), RECENT) - 1 downTo 0) {
+                    val clip = list.optJSONObject(i) ?: continue
+                    accept(clip, apply = i == 0 && fresh(clip.optString("createdAt")))
+                }
+            }
+        }
+    }
+
+    private enum class Accepted { NEW, IGNORED, DELETED }
+
+    private fun accept(v: JSONObject, apply: Boolean): Accepted {
+        val id = v.optString("id")
+        val payload = v.optString("payload")
+        val createdAt = v.optString("createdAt")
+        if (id.isEmpty() || id.length > MAX_ID || payload.isEmpty() || payload.length > MAX_MESSAGE || !plausible(createdAt)) return Accepted.IGNORED
+        if (isDeleted(id)) return Accepted.DELETED
+        if (!remember(Clip(id, payload, createdAt))) return Accepted.IGNORED
+        onClip(id, payload, apply)
+        return Accepted.NEW
+    }
+
+    /** @return true if the clip was new */
+    private fun remember(c: Clip): Boolean {
+        if (isDeleted(c.id)) return false
+        synchronized(seen) {
+            if (!seen.add(c.id)) return false
+            if (seen.size > SEEN) seen.remove(seen.first())
+        }
+        synchronized(recent) {
+            recent.addFirst(c)
+            while (recent.size > RECENT) recent.removeLast()
+        }
+        return true
+    }
+
+    /** @return true if this is news to us */
+    private fun forgetLocal(id: String): Boolean {
+        synchronized(recent) { recent.removeAll { it.id == id } }
+        synchronized(DELETED) {
+            if (!DELETED.add(id)) return false
+            if (DELETED.size > TOMBSTONES) DELETED.remove(DELETED.first())
+        }
+        return true
+    }
+
+    private fun isDeleted(id: String) = synchronized(DELETED) { id in DELETED }
+
+    private fun recentFrame(): String {
+        val clips = JSONArray()
+        synchronized(recent) {
+            recent.filter { withinSeconds(it.createdAt, RECENT_MAX_AGE_S) }.forEach {
+                clips.put(JSONObject().put("id", it.id).put("payload", it.payload).put("createdAt", it.createdAt))
+            }
+        }
+        val deleted = JSONArray()
+        synchronized(DELETED) { DELETED.toList().takeLast(TOMBSTONES_SENT).reversed().forEach(deleted::put) }
+        return JSONObject().put("type", "recent").put("clips", clips).put("deleted", deleted).toString()
+    }
+
+    private fun deletedFrame(id: String) = JSONObject().put("type", "deleted").put("id", id).toString()
+
+    companion object {
+        private const val HANDSHAKE_MS = 5000
+        private const val PING_S = 25L
+        private const val IDLE_S = 75L
+        private const val MAX_ID = 64
+        private const val MAX_MESSAGE = 2 * 1024 * 1024
+        private const val RECENT = 10
+        private const val SEEN = 500
+        private const val TOMBSTONES = 500
+        private const val TOMBSTONES_SENT = 50
+        private const val RECENT_MAX_AGE_S = 3600L
+        private const val MAX_AGE_S = 24 * 3600L
+        private const val MAX_SKEW_S = 300L
+        private const val FRESH_S = 60L
+
+        /** Deleted clip ids, for the whole run of the app: turning the feature off and on must not forget a deletion. */
+        private val DELETED = LinkedHashSet<String>()
+
+        private fun age(createdAt: String): Duration? = try {
+            Duration.between(OffsetDateTime.parse(createdAt).toInstant(), Instant.now())
+        } catch (e: Exception) {
+            null
+        }
+
+        private fun withinSeconds(createdAt: String, seconds: Long) = age(createdAt)?.let { it.seconds <= seconds } ?: false
+
+        /** A time a real clip can have: not older than the server keeps clips, not from the future. */
+        internal fun plausible(createdAt: String): Boolean = age(createdAt)?.let { it.seconds >= -MAX_SKEW_S && it.seconds <= MAX_AGE_S } ?: false
+
+        internal fun fresh(createdAt: String): Boolean = age(createdAt)?.let { it.seconds in -5..FRESH_S } ?: false
+    }
+}
