@@ -155,6 +155,15 @@ impl App {
             let lan_cfg = lan::Config { group_key: self.key.unwrap(), device_id: uuid::Uuid::new_v4().simple().to_string() };
             match self.rt.block_on(Lan::start(lan_cfg, lan_tx, true)) {
                 Ok(l) => {
+                    // a deletion a peer tells us about also leaves the menu history
+                    let (del_tx, mut del_rx) = mpsc::unbounded_channel::<String>();
+                    l.on_deleted(del_tx);
+                    let proxy = self.proxy.clone();
+                    self.rt.spawn(async move {
+                        while let Some(id) = del_rx.recv().await {
+                            if proxy.send_event(UserEvent::Sync(Event::Deleted(id))).is_err() { break; }
+                        }
+                    });
                     self.lan = Some(Arc::new(l));
                     self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, stop_rx.clone()));
                 }
@@ -477,8 +486,15 @@ impl App {
             UserEvent::Sync(Event::Status(s)) => {
                 if s == Status::AuthFailed {
                     notify("This computer was signed out by the server. Sign in again from the menu.");
-                    // the server no longer trusts this device: it must not keep syncing with the others on the network either
+                    // the server no longer trusts this device: it must not keep syncing with the others on the network
+                    // either, and must not start again after a restart. Same as "Sign out".
                     self.stop_sync();
+                    clear_credentials();
+                    self.token = None;
+                    self.key = None;
+                    self.account_key = None;
+                    self.history.clear();
+                    self.shared = sync::new_shared();
                 }
                 self.status = s;
             }

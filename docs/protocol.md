@@ -100,8 +100,9 @@ Text clips travel directly; images and files are announced directly but their bl
 **Discovery (mDNS / DNS-SD).** Advertise and browse `_clipsync._tcp.local.` with TXT records
 `t` = `base64url(HKDF-SHA256(groupKey, salt = 32 zero bytes, info = "clipsync/v2/lan-id")[0..9])` (same for all devices of the
 group, reveals nothing about the key), `d` = your device id for this run (`[A-Za-z0-9-]{1,64}`, random), `v` = `1`.
-Ignore services whose `t` differs and your own `d`. **The device with the smaller `d` (string comparison) dials**; the other
-only listens. If both dial anyway, keep the connection opened by the smaller id.
+Ignore services whose `t` differs and your own `d`. **Between two devices that both listen, the one with the smaller `d`
+(string comparison) dials**; the other only listens. A device that cannot listen (a phone) does not advertise and always dials
+the devices it discovers. If both dial anyway, keep the connection opened by the smaller id.
 
 **Transport.** Plain WebSocket (`ws://ip:port/`), text frames of JSON, at most 2 MiB each. The payloads are encrypted; the
 handshake below proves both sides hold the group key.
@@ -126,12 +127,17 @@ uint32_be(len) || counter as decimal text || uint32_be(len) || d))}`, with the c
 each direction. The receiver requires exactly the next counter and a valid MAC and **closes the connection otherwise**. That
 stops a relay from forging, replaying or reordering frames, including replaying a captured clip under a new id.
 
-**After the handshake.** Right away each side sends `{"type":"recent","clips":[ClipDto, ...]}` (its last 10, newest first;
-`ClipDto` is `{id, payload, createdAt}` as in section 3), so a device that was asleep catches up. Then:
+**After the handshake.** Right away each side sends `{"type":"recent","clips":[ClipDto, ...],"deleted":["<clip id>", ...]}` (its last 10 clips, newest first;
+`ClipDto` is `{id, payload, createdAt}` as in section 3; and the ids of up to 50 recently deleted clips), so a device that was asleep
+catches up. Apply the `deleted` ids first. Then:
 `{"type":"clip","clip":ClipDto}` for every new clip, `{"type":"deleted","id":"<clip id>"}` when a clip is deleted
 (forget it, never offer it again, ignore a later resend of it, and pass the frame on once), `{"type":"ping"}` every 25 s. Close the
 connection after 75 s **without an authentic frame from the peer** (your own pings do not count), if a send takes over 10 s, or if
-the peer stops reading and its outgoing queue overflows. Hand out only clips from the last hour in the catch-up list.
+the peer stops reading and its outgoing queue overflows. Hand out only clips from the last hour in the catch-up list, judged by the clip's own `createdAt`.
+**Refuse** a clip whose `createdAt` cannot be parsed, is older than 24 hours or is more than 5 minutes in the future, and keep the
+ids of the last 500 clips you saw so that forgetting an old clip does not make it acceptable again. If a peer sends a clip you know
+was deleted, drop it and answer with the `deleted` frame. Keep deleted ids for the whole run of the app, also across turning
+same-network sync off and on.
 Deduplicate by clip id (the server may deliver the same clip too). Of a `recent` list, write only the newest to the clipboard,
 and only if it is under 60 seconds old; show the rest in the history.
 
@@ -141,7 +147,7 @@ nothing before the handshake; cannot read clips (AES-GCM under the group key) an
 
 **Revoked devices.** The handshake proves possession of the group key, not that the server still trusts the device. A device
 that was removed from the account keeps the group key it already had, so until the group key is rotated it could still talk to
-devices on the same network. A client must stop same-network sync when the server rejects its token, and users should move the
+devices on the same network. A client must stop same-network sync **and forget its credentials** when the server rejects its token, and users should move the
 remaining devices to a new group after removing a lost device.
 
 ## 6. Checklist for a new client

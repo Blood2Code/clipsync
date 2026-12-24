@@ -50,6 +50,25 @@ const RECENT: usize = 10;
 const RECENT_MAX_AGE: Duration = Duration::from_secs(3600);
 /// Deleted clip ids remembered so a peer cannot bring a deleted clip back.
 const TOMBSTONES: usize = 500;
+/// How many tombstones a connecting device is told about.
+const TOMBSTONES_SENT: usize = 50;
+const SEEN: usize = 500;
+/// Clips older than this are refused outright (the server keeps clips for 24 h), and ones from the future too.
+const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
+const MAX_SKEW: Duration = Duration::from_secs(300);
+
+/// Deleted clip ids. Process-wide on purpose: turning same-network sync off and on, or a new group key, creates a new
+/// node, and a deletion must not be forgotten by that. (Not written to disk: after a restart a peer that still holds a
+/// deleted clip in memory could offer it again until that peer is told. It expires within the hour either way.)
+static DELETED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+fn is_deleted(id: &str) -> bool {
+    DELETED.lock().unwrap().iter().any(|d| d == id)
+}
+
+fn recent_deleted() -> Vec<String> {
+    DELETED.lock().unwrap().iter().take(TOMBSTONES_SENT).cloned().collect()
+}
 /// A peer that stops reading is disconnected instead of letting frames pile up in memory.
 const PEER_QUEUE: usize = 64;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -155,8 +174,10 @@ struct Inner {
     cfg: Config,
     peers: Mutex<HashMap<String, Peer>>,
     serial: std::sync::atomic::AtomicU64,
-    recent: Mutex<VecDeque<(std::time::Instant, ClipDto)>>,
-    deleted: Mutex<VecDeque<String>>,
+    recent: Mutex<VecDeque<ClipDto>>,
+    /// ids of every clip seen, so that dropping an old clip from `recent` does not make it acceptable again
+    seen: Mutex<VecDeque<String>>,
+    deleted_sink: Mutex<Option<mpsc::UnboundedSender<String>>>,
     incoming: mpsc::UnboundedSender<LanClip>,
     half_open: Arc<Semaphore>,
     idle_limit: Duration,
@@ -183,7 +204,8 @@ impl Lan {
             peers: Mutex::new(HashMap::new()),
             serial: std::sync::atomic::AtomicU64::new(0),
             recent: Mutex::new(VecDeque::new()),
-            deleted: Mutex::new(VecDeque::new()),
+            seen: Mutex::new(VecDeque::new()),
+            deleted_sink: Mutex::new(None),
             incoming,
             half_open: Arc::new(Semaphore::new(MAX_HALF_OPEN)),
             idle_limit,
@@ -207,9 +229,14 @@ impl Lan {
     /// A clip was deleted: stop offering it to devices that connect later, refuse it if a peer sends it again,
     /// and tell the devices that are connected now.
     pub fn forget(&self, id: &str) {
-        if forget_local(&self.inner, id) {
-            send_to_all(&self.inner, &serde_json::json!({"type": "deleted", "id": id}).to_string());
+        if forget_local(&self.inner, id, false) {
+            send_to_all(&self.inner, &deleted_frame(id));
         }
+    }
+
+    /// Receives the ids of clips that a peer says were deleted (so the app can remove them from its history).
+    pub fn on_deleted(&self, tx: mpsc::UnboundedSender<String>) {
+        *self.inner.deleted_sink.lock().unwrap() = Some(tx);
     }
 
     pub fn peer_count(&self) -> usize {
@@ -238,36 +265,62 @@ fn send_to_all(inner: &Inner, frame: &str) {
     peers.retain(|_, p| p.tx.try_send(frame.to_string()).is_ok());
 }
 
+/// Is this timestamp one a real clip can have: not older than the server keeps clips, not from the future?
+fn plausible(created_at: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at)
+        .map(|t| {
+            let age = chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc));
+            age >= -chrono::Duration::from_std(MAX_SKEW).unwrap() && age <= chrono::Duration::from_std(MAX_AGE).unwrap()
+        })
+        .unwrap_or(false)
+}
+
 /// true if the clip was not known yet (and not deleted)
 fn remember(inner: &Inner, dto: &ClipDto) -> bool {
-    if inner.deleted.lock().unwrap().iter().any(|d| *d == dto.id) {
+    if is_deleted(&dto.id) {
         return false;
+    }
+    {
+        let mut seen = inner.seen.lock().unwrap();
+        if seen.iter().any(|i| *i == dto.id) {
+            return false;
+        }
+        seen.push_front(dto.id.clone());
+        seen.truncate(SEEN);
     }
     let mut r = inner.recent.lock().unwrap();
-    if r.iter().any(|(_, c)| c.id == dto.id) {
-        return false;
-    }
-    r.push_front((std::time::Instant::now(), dto.clone()));
+    r.push_front(dto.clone());
     r.truncate(RECENT);
     true
 }
 
-/// true if this is news to us
-fn forget_local(inner: &Inner, id: &str) -> bool {
-    inner.recent.lock().unwrap().retain(|(_, c)| c.id != id);
-    let mut d = inner.deleted.lock().unwrap();
+/// true if this is news to us. `from_peer`: also tell the app, so it can drop the clip from its history.
+fn forget_local(inner: &Inner, id: &str, from_peer: bool) -> bool {
+    inner.recent.lock().unwrap().retain(|c| c.id != id);
+    let mut d = DELETED.lock().unwrap();
     if d.iter().any(|x| x == id) {
         return false;
     }
     d.push_front(id.to_string());
     d.truncate(TOMBSTONES);
+    drop(d);
+    if from_peer {
+        if let Some(tx) = &*inner.deleted_sink.lock().unwrap() {
+            let _ = tx.send(id.to_string());
+        }
+    }
     true
 }
 
+/// Clips for a device that just connected: only fairly recent ones, judged by the clip's own time.
 fn recent_for_catch_up(inner: &Inner) -> Vec<ClipDto> {
     let mut r = inner.recent.lock().unwrap();
-    r.retain(|(at, _)| at.elapsed() < RECENT_MAX_AGE);
-    r.iter().map(|(_, c)| c.clone()).collect()
+    r.retain(|c| {
+        chrono::DateTime::parse_from_rfc3339(&c.created_at)
+            .map(|t| chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc)) <= chrono::Duration::from_std(RECENT_MAX_AGE).unwrap())
+            .unwrap_or(false)
+    });
+    r.iter().cloned().collect()
 }
 
 async fn send_frame<S>(ws: &mut WebSocketStream<S>, msg: Message) -> bool
@@ -389,14 +442,30 @@ fn is_fresh(created_at: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool) {
-    let Ok(dto) = serde_json::from_value::<ClipDto>(v.clone()) else { return };
-    if dto.id.is_empty() || dto.id.len() > 64 || dto.payload.len() > MAX_FRAME_BYTES {
-        return;
+enum Accepted {
+    New,
+    Ignored,
+    /// The peer offered a clip we know was deleted: tell it.
+    Deleted,
+}
+
+fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool) -> Accepted {
+    let Ok(dto) = serde_json::from_value::<ClipDto>(v.clone()) else { return Accepted::Ignored };
+    if dto.id.is_empty() || dto.id.len() > 64 || dto.payload.len() > MAX_FRAME_BYTES || !plausible(&dto.created_at) {
+        return Accepted::Ignored;
+    }
+    if is_deleted(&dto.id) {
+        return Accepted::Deleted;
     }
     if remember(inner, &dto) {
         let _ = inner.incoming.send(LanClip { dto, apply });
+        return Accepted::New;
     }
+    Accepted::Ignored
+}
+
+fn deleted_frame(id: &str) -> String {
+    serde_json::json!({"type": "deleted", "id": id}).to_string()
 }
 
 async fn run_peer<S>(inner: Arc<Inner>, mut ws: WebSocketStream<S>, peer_id: String, dialer: String, send_key: [u8; 32], recv_key: [u8; 32], mut stop: watch::Receiver<bool>)
@@ -422,7 +491,7 @@ where
         sent += 1;
         Message::text(seal(&send_key, sent - 1, frame))
     };
-    let first = serde_json::json!({"type": "recent", "clips": recent}).to_string();
+    let first = serde_json::json!({"type": "recent", "clips": recent, "deleted": recent_deleted()}).to_string();
     let mut alive = send_frame(&mut ws, next_out(&first)).await;
     let mut last_rx = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
@@ -445,17 +514,27 @@ where
                     last_rx = tokio::time::Instant::now();
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner_text) else { continue };
                     match v["type"].as_str() {
-                        Some("clip") => accept_clip(&inner, &v["clip"], true),
+                        Some("clip") => {
+                            if let Accepted::Deleted = accept_clip(&inner, &v["clip"], true) {
+                                if let Some(id) = v["clip"]["id"].as_str() {
+                                    alive = send_frame(&mut ws, next_out(&deleted_frame(id))).await;
+                                }
+                            }
+                        }
                         Some("deleted") => {
                             if let Some(id) = v["id"].as_str().filter(|i| i.len() <= 64) {
                                 // pass it on only if it was news, so deletions cannot bounce around forever
-                                if forget_local(&inner, id) {
-                                    send_to_all(&inner, &serde_json::json!({"type": "deleted", "id": id}).to_string());
+                                if forget_local(&inner, id, true) {
+                                    send_to_all(&inner, &deleted_frame(id));
                                 }
                             }
                         }
                         Some("recent") => {
                             // newest first; only the newest, and only if it is fresh, may touch the clipboard
+                            // deletions first, so a clip deleted while we were away is not shown
+                            for id in v["deleted"].as_array().into_iter().flatten().filter_map(|i| i.as_str()).filter(|i| i.len() <= 64).take(TOMBSTONES_SENT) {
+                                forget_local(&inner, id, true);
+                            }
                             if let Some(list) = v["clips"].as_array() {
                                 for (i, c) in list.iter().take(RECENT).enumerate().rev() {
                                     let apply = i == 0 && is_fresh(c["createdAt"].as_str().unwrap_or(""));
@@ -537,6 +616,10 @@ mod tests {
 
     fn dto(id: &str, key: &Key, text: &str, created: &str) -> ClipDto {
         ClipDto { id: id.into(), payload: crate::crypto::encrypt(key, text), created_at: created.into() }
+    }
+
+    fn ago(secs: i64) -> String {
+        (chrono::Utc::now() - chrono::Duration::seconds(secs)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
     fn now() -> String {
@@ -635,7 +718,7 @@ mod tests {
     async fn a_device_that_was_away_catches_up_but_only_a_fresh_clip_touches_the_clipboard() {
         let key = [5u8; 32];
         let (a, _a_in) = node(key, "aaaa").await;
-        a.broadcast(&dto("old", &key, "old", "2020-01-01T00:00:00.000Z"));
+        a.broadcast(&dto("old", &key, "old", &ago(1800)));
         a.broadcast(&dto("new", &key, "new", &now()));
         let (b, mut b_in) = node(key, "bbbb").await;
         b.connect(local(&a)).await.unwrap();
@@ -651,7 +734,7 @@ mod tests {
         let (a, _a_in) = node(key, "aaaa").await;
         let (b, mut b_in) = node(key, "bbbb").await;
         a.connect(local(&b)).await.unwrap();
-        until(|| b.peer_count() == 1).await;
+        until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
         let c = dto("dup", &key, "once", &now());
         a.broadcast(&c);
         // a duplicate arriving later (replay) is ignored
@@ -707,9 +790,7 @@ mod tests {
         b.connect(local(&a)).await.unwrap();
         until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
         assert!(tokio::time::timeout(Duration::from_millis(400), b_in.recv()).await.is_err());
-        // a peer that sends the deleted clip again is ignored
-        a.inner.deleted.lock().unwrap().clear(); // a no longer remembers the deletion, b still does
-        b.forget("gone");
+        // a peer that sends the deleted clip again is ignored (and told it was deleted)
         a.broadcast(&dto("gone", &key, "private", &now()));
         assert!(tokio::time::timeout(Duration::from_millis(400), b_in.recv()).await.is_err(), "tombstone beats a resend");
         // and a clip that was not deleted still arrives
@@ -727,10 +808,49 @@ mod tests {
         until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
         b.broadcast(&dto("x", &key, "x", &now()));
         a.forget("x");
-        until(|| b.inner.deleted.lock().unwrap().iter().any(|d| d == "x")).await;
-        assert!(b.inner.recent.lock().unwrap().iter().all(|(_, c)| c.id != "x"));
-        a.inner.recent.lock().unwrap().push_back((std::time::Instant::now() - RECENT_MAX_AGE - Duration::from_secs(1), dto("old", &key, "o", &now())));
-        assert!(recent_for_catch_up(&a.inner).iter().all(|c| c.id != "old"));
+        until(|| is_deleted("x")).await;
+        until(|| b.inner.recent.lock().unwrap().iter().all(|c| c.id != "x")).await;
+        // a clip older than the catch-up window is not handed out
+        a.inner.recent.lock().unwrap().push_back(dto("stale", &key, "o", &ago(2 * 3600)));
+        assert!(recent_for_catch_up(&a.inner).iter().all(|c| c.id != "stale"));
+    }
+
+    #[test]
+    fn timestamps_must_be_real() {
+        assert!(plausible(&now()));
+        assert!(plausible(&ago(23 * 3600)));
+        assert!(!plausible(&ago(25 * 3600)), "older than the server keeps clips");
+        assert!(!plausible(&ago(-3600)), "from the future");
+        assert!(!plausible("yesterday"));
+        assert!(!plausible(""));
+    }
+
+    #[tokio::test]
+    async fn clips_with_implausible_times_never_reach_the_app() {
+        let key = [9u8; 32];
+        let (a, _a_in) = node(key, "aaaa").await;
+        let (b, mut b_in) = node(key, "bbbb").await;
+        a.connect(local(&b)).await.unwrap();
+        until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
+        for (id, when) in [("t-old", ago(48 * 3600)), ("t-future", ago(-7200)), ("t-bad", "soon".to_string())] {
+            a.broadcast(&dto(id, &key, "x", &when));
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(400), b_in.recv()).await.is_err());
+        a.broadcast(&dto("t-ok", &key, "x", &now()));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), b_in.recv()).await.unwrap().unwrap().dto.id, "t-ok");
+    }
+
+    #[tokio::test]
+    async fn a_deletion_that_comes_from_a_peer_is_reported_to_the_app() {
+        let (b, _b_in) = node([1u8; 32], "bbbb").await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.on_deleted(tx);
+        assert!(forget_local(&b.inner, "from-peer-1", true));
+        assert_eq!(rx.try_recv().unwrap(), "from-peer-1");
+        assert!(!forget_local(&b.inner, "from-peer-1", true), "second time is not news");
+        assert!(rx.try_recv().is_err());
+        b.forget("local-only"); // our own deletion is not reported back to us
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -745,5 +865,42 @@ mod tests {
         // b is connected and healthy but sends nothing (its first ping is 25 s away)
         tokio::time::sleep(Duration::from_millis(900)).await;
         assert_eq!(a.peer_count(), 0, "a silent peer does not hold a slot");
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// The numbers every client must reproduce (tests/vectors/lan.json). Run with LAN_WRITE_VECTORS=1 to regenerate.
+    #[test]
+    fn shared_vectors() {
+        let group: Key = std::array::from_fn(|i| i as u8);
+        let (sn, cn, did, lid) = ("c24tMTIzNDU2Nzg5MGFiYw", "Y24tMTIzNDU2Nzg5MGFiYw", "dialer-1", "listener-2");
+        let key = auth_key(&group);
+        let (d2l, l2d) = session_keys(&key, sn, cn, did, lid);
+        let inner = r#"{"type":"clip","clip":{"id":"c1","payload":"AAAA","createdAt":"2026-01-01T00:00:00.000Z"}}"#;
+        let v = serde_json::json!({
+            "groupKeyHex": hex(&group),
+            "groupTag": group_tag(&group),
+            "authKeyHex": hex(&key),
+            "serverNonce": sn, "clientNonce": cn, "dialerId": did, "listenerId": lid,
+            "clientMac": tag_b64(mac(&key, "clipsync-lan-client", &[sn, cn, did, lid])),
+            "serverMac": tag_b64(mac(&key, "clipsync-lan-server", &[sn, cn, did, lid])),
+            "dialerToListenerKeyHex": hex(&d2l),
+            "listenerToDialerKeyHex": hex(&l2d),
+            "innerFrame": inner,
+            "sealedCounter0": seal(&d2l, 0, inner),
+            "sealedCounter7": seal(&l2d, 7, inner),
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/vectors/lan.json");
+        let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+        if std::env::var("LAN_WRITE_VECTORS").is_ok() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("run with LAN_WRITE_VECTORS=1 once")).unwrap();
+        assert_eq!(on_disk, v, "tests/vectors/lan.json is out of date");
+        // the sealed frames in the file open with the keys in the file
+        assert_eq!(open(&d2l, 0, v["sealedCounter0"].as_str().unwrap()).as_deref(), Some(inner));
+        assert_eq!(open(&l2d, 7, v["sealedCounter7"].as_str().unwrap()).as_deref(), Some(inner));
     }
 }

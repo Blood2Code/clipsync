@@ -1,0 +1,16 @@
+{
+  "authKeyHex": "132f349112b7bec9e738c2d4354b507daeac97908cf20a55c849b781e6ca5576",
+  "clientMac": "ihzbCLkJh7UbV0oBDUF4OqWJQ6kFb0VIZhYDQeuHCBM",
+  "clientNonce": "Y24tMTIzNDU2Nzg5MGFiYw",
+  "dialerId": "dialer-1",
+  "dialerToListenerKeyHex": "63159eb2d799bfeb323c0fc12975e5271d2c6b8edf13657114ef394e43340e63",
+  "groupKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "groupTag": "IoSW_oU4ioK6",
+  "innerFrame": "{\"type\":\"clip\",\"clip\":{\"id\":\"c1\",\"payload\":\"AAAA\",\"createdAt\":\"2026-01-01T00:00:00.000Z\"}}",
+  "listenerId": "listener-2",
+  "listenerToDialerKeyHex": "1470becfee7813126510a5127b8545f3548aa43bdb0ca0d0dbb0791974b48a45",
+  "sealedCounter0": "{\"d\":\"{\\\"type\\\":\\\"clip\\\",\\\"clip\\\":{\\\"id\\\":\\\"c1\\\",\\\"payload\\\":\\\"AAAA\\\",\\\"createdAt\\\":\\\"2026-01-01T00:00:00.000Z\\\"}}\",\"m\":\"qqVvS-sG5OXXSK5PgZ6EcCpD4cyzN7oUMBEw7u15dkw\",\"n\":0}",
+  "sealedCounter7": "{\"d\":\"{\\\"type\\\":\\\"clip\\\",\\\"clip\\\":{\\\"id\\\":\\\"c1\\\",\\\"payload\\\":\\\"AAAA\\\",\\\"createdAt\\\":\\\"2026-01-01T00:00:00.000Z\\\"}}\",\"m\":\"I1-QoI1VTTENCcTZ5qceZFhWFEqzfB-EpVoRE5gXylg\",\"n\":7}",
+  "serverMac": "3yove8JNiC1yNwh8XMZcC32Cr069eALrF70jUYL6XQ0",
+  "serverNonce": "c24tMTIzNDU2Nzg5MGFiYw"
+}
