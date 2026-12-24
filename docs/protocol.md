@@ -118,6 +118,14 @@ handshake below proves both sides hold the group key.
 Each side verifies the other's MAC in constant time and closes on a mismatch, a wrong `v`, an invalid id, or no answer within
 5 seconds. Allow only a few half-open connections at once.
 
+**Session keys and frame sealing.** From the nonces and ids derive one key per direction:
+`salt = SN || "|" || CN`, `d2l = HKDF-SHA256(lanKey, salt, info = "clipsync/v2/lan-session/d2l/" + DID + "/" + LID)`,
+`l2d` the same with `l2d`. The dialer seals with `d2l` and opens with `l2d`; the listener the reverse. **Every frame after the
+handshake** is sent as `{"n":counter,"d":"<the JSON frame below, as a string>","m":base64url(HMAC-SHA256(key, "clipsync-lan-frame" ||
+uint32_be(len) || counter as decimal text || uint32_be(len) || d))}`, with the counter starting at 0 and rising by one per frame in
+each direction. The receiver requires exactly the next counter and a valid MAC and **closes the connection otherwise**. That
+stops a relay from forging, replaying or reordering frames, including replaying a captured clip under a new id.
+
 **After the handshake.** Right away each side sends `{"type":"recent","clips":[ClipDto, ...]}` (its last 10, newest first;
 `ClipDto` is `{id, payload, createdAt}` as in section 3), so a device that was asleep catches up. Then:
 `{"type":"clip","clip":ClipDto}` for every new clip, `{"type":"ping"}` every 25 s; close after 75 s of silence.
@@ -125,8 +133,8 @@ Deduplicate by clip id (the server may deliver the same clip too). Of a `recent`
 and only if it is under 60 seconds old; show the rest in the history.
 
 **What the network can do.** An attacker on the same Wi-Fi can see that a device exists and open a connection, but gets
-nothing before the handshake; cannot read clips or forge one (AES-GCM under the group key); may drop frames or replay them
-(replays are ignored by id).
+nothing before the handshake; cannot read clips (AES-GCM under the group key) and cannot forge, replay or reorder frames
+(session MAC and counter). They can still cut the connection or delay traffic.
 
 ## 6. Checklist for a new client
 

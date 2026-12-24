@@ -92,6 +92,31 @@ fn verify(m: HmacSha256, tag: &str) -> bool {
     URL_SAFE_NO_PAD.decode(tag).map(|t| m.verify_slice(&t).is_ok()).unwrap_or(false)
 }
 
+/// Keys for the frames after the handshake, one per direction, bound to this connection's nonces and both ids:
+/// (dialer to listener, listener to dialer).
+fn session_keys(key: &[u8; 32], sn: &str, cn: &str, did: &str, lid: &str) -> ([u8; 32], [u8; 32]) {
+    let salt = [sn.as_bytes(), b"|", cn.as_bytes()].concat();
+    let h = Hkdf::<Sha256>::new(Some(&salt), key);
+    let (mut d2l, mut l2d) = ([0u8; 32], [0u8; 32]);
+    h.expand(format!("clipsync/v2/lan-session/d2l/{did}/{lid}").as_bytes(), &mut d2l).expect("32 bytes");
+    h.expand(format!("clipsync/v2/lan-session/l2d/{did}/{lid}").as_bytes(), &mut l2d).expect("32 bytes");
+    (d2l, l2d)
+}
+
+/// Every frame after the handshake carries a counter and a MAC under the session key, so a frame cannot be forged,
+/// replayed (not even with a different clip id) or reordered, and one from another connection does not verify.
+fn seal(key: &[u8; 32], n: u64, inner: &str) -> String {
+    let m = tag_b64(mac(key, "clipsync-lan-frame", &[&n.to_string(), inner]));
+    serde_json::json!({"n": n, "d": inner, "m": m}).to_string()
+}
+
+/// The inner frame if `text` is exactly frame number `expected` and its MAC verifies.
+fn open(key: &[u8; 32], expected: u64, text: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let (n, d, m) = (v["n"].as_u64()?, v["d"].as_str()?, v["m"].as_str()?);
+    (n == expected && verify(mac(key, "clipsync-lan-frame", &[&n.to_string(), d]), m)).then(|| d.to_string())
+}
+
 fn valid_device_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -243,7 +268,7 @@ async fn serve(inner: Arc<Inner>, stream: TcpStream, permit: tokio::sync::OwnedS
 
     let sn = random_b64(16);
     let hello = serde_json::json!({"type": "hello", "v": PROTOCOL_VERSION, "nonce": sn, "id": me}).to_string();
-    let peer_id = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+    let (peer_id, send_key, recv_key) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         ws.send(Message::text(hello)).await.map_err(|e| e.to_string())?;
         let a = next_text(&mut ws).await?;
         let (cn, cid, tag) = (a["nonce"].as_str().unwrap_or(""), a["id"].as_str().unwrap_or(""), a["mac"].as_str().unwrap_or(""));
@@ -255,13 +280,14 @@ async fn serve(inner: Arc<Inner>, stream: TcpStream, permit: tokio::sync::OwnedS
         }
         let ready = serde_json::json!({"type": "ready", "mac": tag_b64(mac(&key, "clipsync-lan-server", &[&sn, cn, cid, &me]))}).to_string();
         ws.send(Message::text(ready)).await.map_err(|e| e.to_string())?;
-        Ok(cid.to_string())
+        let (d2l, l2d) = session_keys(&key, &sn, cn, cid, &me);
+        Ok((cid.to_string(), l2d, d2l))
     })
     .await
     .map_err(|_| "handshake timeout".to_string())??;
     drop(permit);
     let dialer = peer_id.clone();
-    run_peer(inner, ws, peer_id, dialer, stop).await;
+    run_peer(inner, ws, peer_id, dialer, send_key, recv_key, stop).await;
     Ok(())
 }
 
@@ -276,7 +302,7 @@ async fn connect_to(inner: Arc<Inner>, addr: SocketAddr, stop: watch::Receiver<b
         .map_err(|_| "handshake timeout")?
         .map_err(|e| e.to_string())?;
 
-    let peer_id = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+    let (peer_id, send_key, recv_key) = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         let h = next_text(&mut ws).await?;
         let (sn, sid) = (h["nonce"].as_str().unwrap_or("").to_string(), h["id"].as_str().unwrap_or("").to_string());
         if h["type"] != "hello" || h["v"] != PROTOCOL_VERSION || sn.is_empty() || sn.len() > 64 || !valid_device_id(&sid) || sid == me {
@@ -290,11 +316,12 @@ async fn connect_to(inner: Arc<Inner>, addr: SocketAddr, stop: watch::Receiver<b
         if r["type"] != "ready" || !verify(mac(&key, "clipsync-lan-server", &[&sn, &cn, &me, &sid]), r["mac"].as_str().unwrap_or("")) {
             return Err("peer did not prove the group key".to_string());
         }
-        Ok(sid)
+        let (d2l, l2d) = session_keys(&key, &sn, &cn, &me, &sid);
+        Ok((sid, d2l, l2d))
     })
     .await
     .map_err(|_| "handshake timeout".to_string())??;
-    tokio::spawn(run_peer(inner, ws, peer_id, me, stop));
+    tokio::spawn(run_peer(inner, ws, peer_id, me, send_key, recv_key, stop));
     Ok(())
 }
 
@@ -317,7 +344,7 @@ fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool) {
     }
 }
 
-async fn run_peer<S>(inner: Arc<Inner>, mut ws: WebSocketStream<S>, peer_id: String, dialer: String, mut stop: watch::Receiver<bool>)
+async fn run_peer<S>(inner: Arc<Inner>, mut ws: WebSocketStream<S>, peer_id: String, dialer: String, send_key: [u8; 32], recv_key: [u8; 32], mut stop: watch::Receiver<bool>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -335,21 +362,29 @@ where
         peers.insert(peer_id.clone(), Peer { tx, dialer, serial });
     }
     let recent: Vec<ClipDto> = inner.recent.lock().unwrap().iter().cloned().collect();
+    let (mut sent, mut received) = (0u64, 0u64);
+    let mut next_out = |frame: &str| {
+        sent += 1;
+        Message::text(seal(&send_key, sent - 1, frame))
+    };
     let first = serde_json::json!({"type": "recent", "clips": recent}).to_string();
-    let mut alive = ws.send(Message::text(first)).await.is_ok();
+    let mut alive = ws.send(next_out(&first)).await.is_ok();
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     while alive {
         tokio::select! {
             _ = stop.changed() => break,
             frame = out.recv() => match frame {
-                Some(frame) => alive = ws.send(Message::text(frame)).await.is_ok(),
+                Some(frame) => alive = ws.send(next_out(&frame)).await.is_ok(),
                 None => break, // replaced by a preferred connection
             },
-            _ = ping.tick() => alive = ws.send(Message::text(r#"{"type":"ping"}"#)).await.is_ok(),
+            _ = ping.tick() => alive = ws.send(next_out(r#"{"type":"ping"}"#)).await.is_ok(),
             msg = tokio::time::timeout(IDLE_LIMIT, ws.next()) => match msg {
                 Ok(Some(Ok(Message::Text(t)))) => {
-                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { continue };
+                    // anything that is not exactly the next authentic frame ends the connection
+                    let Some(inner_text) = open(&recv_key, received, &t) else { break };
+                    received += 1;
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner_text) else { continue };
                     match v["type"].as_str() {
                         Some("clip") => accept_clip(&inner, &v["clip"], true),
                         Some("recent") => {
@@ -458,6 +493,23 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("condition not reached");
+    }
+
+    #[test]
+    fn frames_are_bound_to_the_session_and_their_order() {
+        let (d2l, l2d) = session_keys(&[1; 32], "sn", "cn", "dd", "ll");
+        assert_ne!(d2l, l2d, "one key per direction");
+        assert_ne!(session_keys(&[1; 32], "sn2", "cn", "dd", "ll").0, d2l, "another connection, another key");
+        let f0 = seal(&d2l, 0, r#"{"type":"clip"}"#);
+        assert_eq!(open(&d2l, 0, &f0).as_deref(), Some(r#"{"type":"clip"}"#));
+        assert!(open(&d2l, 1, &f0).is_none(), "replay of frame 0 where 1 is expected");
+        assert!(open(&l2d, 0, &f0).is_none(), "reflected into the other direction");
+        assert!(open(&session_keys(&[2; 32], "sn", "cn", "dd", "ll").0, 0, &f0).is_none(), "wrong group key");
+        let tampered = f0.replace("clip", "clop");
+        assert!(open(&d2l, 0, &tampered).is_none());
+        let mut v: serde_json::Value = serde_json::from_str(&f0).unwrap();
+        v["n"] = 5.into();
+        assert!(open(&d2l, 5, &v.to_string()).is_none(), "counter is covered by the MAC");
     }
 
     #[test]
