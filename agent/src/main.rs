@@ -475,7 +475,11 @@ impl App {
         match ev {
             UserEvent::Menu(e) => { let id = e.id.0.clone(); self.on_menu(&id, cf); return; }
             UserEvent::Sync(Event::Status(s)) => {
-                if s == Status::AuthFailed { notify("This computer was signed out by the server. Sign in again from the menu."); }
+                if s == Status::AuthFailed {
+                    notify("This computer was signed out by the server. Sign in again from the menu.");
+                    // the server no longer trusts this device: it must not keep syncing with the others on the network either
+                    self.stop_sync();
+                }
                 self.status = s;
             }
             UserEvent::Sync(Event::Clip { item, .. }) => {
@@ -484,7 +488,10 @@ impl App {
                     self.history.truncate(HISTORY_SHOWN);
                 }
             }
-            UserEvent::Sync(Event::Deleted(id)) => self.history.retain(|c| c.id != id),
+            UserEvent::Sync(Event::Deleted(id)) => {
+                self.history.retain(|c| c.id != id);
+                if let Some(l) = &self.lan { l.forget(&id); }
+            }
             UserEvent::Sync(Event::Notice(m)) | UserEvent::Info(m) => notify(&m),
             UserEvent::Sync(Event::Group(name)) => self.group_name = name,
             UserEvent::Sync(Event::KeyChanged { key, group_name }) => {

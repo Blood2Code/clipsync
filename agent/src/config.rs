@@ -85,6 +85,10 @@ impl Config {
 
 /// Accepts https:// anywhere and http:// only for loopback (local testing). Parsed with a real URL parser; no user
 /// name, password, query, fragment, path, spaces or control characters. Returns the origin without trailing slash.
+/// Tests that point CLIPSYNC_HOME (a process-wide variable) at their own folder take this lock, so they cannot interfere.
+#[cfg(test)]
+pub static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn normalize_server_url(input: &str) -> Result<String, String> {
     let s = input.trim();
     if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -155,6 +159,7 @@ mod tests {
 
     #[test]
     fn config_roundtrip_and_defaults() {
+        let _env = crate::config::TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("clipsync-test-{}", uuid::Uuid::new_v4()));
         std::env::set_var("CLIPSYNC_HOME", &dir);
         assert_eq!(Config::load(), Config::default());

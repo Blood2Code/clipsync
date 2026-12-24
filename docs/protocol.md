@@ -128,13 +128,21 @@ stops a relay from forging, replaying or reordering frames, including replaying 
 
 **After the handshake.** Right away each side sends `{"type":"recent","clips":[ClipDto, ...]}` (its last 10, newest first;
 `ClipDto` is `{id, payload, createdAt}` as in section 3), so a device that was asleep catches up. Then:
-`{"type":"clip","clip":ClipDto}` for every new clip, `{"type":"ping"}` every 25 s; close after 75 s of silence.
+`{"type":"clip","clip":ClipDto}` for every new clip, `{"type":"deleted","id":"<clip id>"}` when a clip is deleted
+(forget it, never offer it again, ignore a later resend of it, and pass the frame on once), `{"type":"ping"}` every 25 s. Close the
+connection after 75 s **without an authentic frame from the peer** (your own pings do not count), if a send takes over 10 s, or if
+the peer stops reading and its outgoing queue overflows. Hand out only clips from the last hour in the catch-up list.
 Deduplicate by clip id (the server may deliver the same clip too). Of a `recent` list, write only the newest to the clipboard,
 and only if it is under 60 seconds old; show the rest in the history.
 
 **What the network can do.** An attacker on the same Wi-Fi can see that a device exists and open a connection, but gets
 nothing before the handshake; cannot read clips (AES-GCM under the group key) and cannot forge, replay or reorder frames
 (session MAC and counter). They can still cut the connection or delay traffic.
+
+**Revoked devices.** The handshake proves possession of the group key, not that the server still trusts the device. A device
+that was removed from the account keeps the group key it already had, so until the group key is rotated it could still talk to
+devices on the same network. A client must stop same-network sync when the server rejects its token, and users should move the
+remaining devices to a new group after removing a lost device.
 
 ## 6. Checklist for a new client
 

@@ -46,6 +46,13 @@ const MAX_HALF_OPEN: usize = 16;
 const MAX_PEERS: usize = 8;
 /// Recent clips handed to a device that has just connected, so one that was asleep catches up.
 const RECENT: usize = 10;
+/// Catch-up clips older than this are not handed out (the server forgets clips after 24 h anyway).
+const RECENT_MAX_AGE: Duration = Duration::from_secs(3600);
+/// Deleted clip ids remembered so a peer cannot bring a deleted clip back.
+const TOMBSTONES: usize = 500;
+/// A peer that stops reading is disconnected instead of letting frames pile up in memory.
+const PEER_QUEUE: usize = 64;
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// A clip older than this is shown in the history but not written to the clipboard when it arrives as catch-up.
 const FRESH_FOR: Duration = Duration::from_secs(60);
 
@@ -137,7 +144,7 @@ pub struct Config {
 }
 
 struct Peer {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
     /// Id of the device that opened this connection, and a serial, so that of two simultaneous connections
     /// both sides keep the same one: the one opened by the smaller id.
     dialer: String,
@@ -148,9 +155,11 @@ struct Inner {
     cfg: Config,
     peers: Mutex<HashMap<String, Peer>>,
     serial: std::sync::atomic::AtomicU64,
-    recent: Mutex<VecDeque<ClipDto>>,
+    recent: Mutex<VecDeque<(std::time::Instant, ClipDto)>>,
+    deleted: Mutex<VecDeque<String>>,
     incoming: mpsc::UnboundedSender<LanClip>,
     half_open: Arc<Semaphore>,
+    idle_limit: Duration,
 }
 
 /// Handle to a running LAN node. Dropping it (or `stop`) closes everything.
@@ -163,6 +172,10 @@ pub struct Lan {
 impl Lan {
     /// Starts listening and, if `discover`, advertising and browsing with mDNS.
     pub async fn start(cfg: Config, incoming: mpsc::UnboundedSender<LanClip>, discover: bool) -> std::io::Result<Lan> {
+        Self::start_with_idle_limit(cfg, incoming, discover, IDLE_LIMIT).await
+    }
+
+    async fn start_with_idle_limit(cfg: Config, incoming: mpsc::UnboundedSender<LanClip>, discover: bool, idle_limit: Duration) -> std::io::Result<Lan> {
         let listener = TcpListener::bind(("0.0.0.0", 0)).await?;
         let port = listener.local_addr()?.port();
         let inner = Arc::new(Inner {
@@ -170,8 +183,10 @@ impl Lan {
             peers: Mutex::new(HashMap::new()),
             serial: std::sync::atomic::AtomicU64::new(0),
             recent: Mutex::new(VecDeque::new()),
+            deleted: Mutex::new(VecDeque::new()),
             incoming,
             half_open: Arc::new(Semaphore::new(MAX_HALF_OPEN)),
+            idle_limit,
         });
         let (stop, stop_rx) = watch::channel(false);
         tokio::spawn(accept_loop(inner.clone(), listener, stop_rx.clone()));
@@ -186,8 +201,14 @@ impl Lan {
     pub fn broadcast(&self, dto: &ClipDto) {
         remember(&self.inner, dto);
         let frame = serde_json::json!({"type": "clip", "clip": dto}).to_string();
-        for peer in self.inner.peers.lock().unwrap().values() {
-            let _ = peer.tx.send(frame.clone());
+        send_to_all(&self.inner, &frame);
+    }
+
+    /// A clip was deleted: stop offering it to devices that connect later, refuse it if a peer sends it again,
+    /// and tell the devices that are connected now.
+    pub fn forget(&self, id: &str) {
+        if forget_local(&self.inner, id) {
+            send_to_all(&self.inner, &serde_json::json!({"type": "deleted", "id": id}).to_string());
         }
     }
 
@@ -211,15 +232,49 @@ impl Drop for Lan {
     }
 }
 
-/// true if the clip was not known yet
+/// Queues a frame for every peer; a peer whose queue is full is not reading, so it is dropped.
+fn send_to_all(inner: &Inner, frame: &str) {
+    let mut peers = inner.peers.lock().unwrap();
+    peers.retain(|_, p| p.tx.try_send(frame.to_string()).is_ok());
+}
+
+/// true if the clip was not known yet (and not deleted)
 fn remember(inner: &Inner, dto: &ClipDto) -> bool {
-    let mut r = inner.recent.lock().unwrap();
-    if r.iter().any(|c| c.id == dto.id) {
+    if inner.deleted.lock().unwrap().iter().any(|d| *d == dto.id) {
         return false;
     }
-    r.push_front(dto.clone());
+    let mut r = inner.recent.lock().unwrap();
+    if r.iter().any(|(_, c)| c.id == dto.id) {
+        return false;
+    }
+    r.push_front((std::time::Instant::now(), dto.clone()));
     r.truncate(RECENT);
     true
+}
+
+/// true if this is news to us
+fn forget_local(inner: &Inner, id: &str) -> bool {
+    inner.recent.lock().unwrap().retain(|(_, c)| c.id != id);
+    let mut d = inner.deleted.lock().unwrap();
+    if d.iter().any(|x| x == id) {
+        return false;
+    }
+    d.push_front(id.to_string());
+    d.truncate(TOMBSTONES);
+    true
+}
+
+fn recent_for_catch_up(inner: &Inner) -> Vec<ClipDto> {
+    let mut r = inner.recent.lock().unwrap();
+    r.retain(|(at, _)| at.elapsed() < RECENT_MAX_AGE);
+    r.iter().map(|(_, c)| c.clone()).collect()
+}
+
+async fn send_frame<S>(ws: &mut WebSocketStream<S>, msg: Message) -> bool
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    matches!(tokio::time::timeout(SEND_TIMEOUT, ws.send(msg)).await, Ok(Ok(())))
 }
 
 fn ws_config() -> WebSocketConfig {
@@ -348,7 +403,7 @@ async fn run_peer<S>(inner: Arc<Inner>, mut ws: WebSocketStream<S>, peer_id: Str
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let (tx, mut out) = mpsc::unbounded_channel::<String>();
+    let (tx, mut out) = mpsc::channel::<String>(PEER_QUEUE);
     let serial = inner.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
         let mut peers = inner.peers.lock().unwrap();
@@ -361,32 +416,44 @@ where
         // replacing an entry drops its sender, which ends the old connection's loop
         peers.insert(peer_id.clone(), Peer { tx, dialer, serial });
     }
-    let recent: Vec<ClipDto> = inner.recent.lock().unwrap().iter().cloned().collect();
+    let recent = recent_for_catch_up(&inner);
     let (mut sent, mut received) = (0u64, 0u64);
     let mut next_out = |frame: &str| {
         sent += 1;
         Message::text(seal(&send_key, sent - 1, frame))
     };
     let first = serde_json::json!({"type": "recent", "clips": recent}).to_string();
-    let mut alive = ws.send(next_out(&first)).await.is_ok();
+    let mut alive = send_frame(&mut ws, next_out(&first)).await;
+    let mut last_rx = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     while alive {
         tokio::select! {
             _ = stop.changed() => break,
+            // the deadline moves only when an authentic frame arrives: our own pings must not keep a silent peer alive
+            _ = tokio::time::sleep_until(last_rx + inner.idle_limit) => break,
             frame = out.recv() => match frame {
-                Some(frame) => alive = ws.send(next_out(&frame)).await.is_ok(),
+                Some(frame) => alive = send_frame(&mut ws, next_out(&frame)).await,
                 None => break, // replaced by a preferred connection
             },
-            _ = ping.tick() => alive = ws.send(next_out(r#"{"type":"ping"}"#)).await.is_ok(),
-            msg = tokio::time::timeout(IDLE_LIMIT, ws.next()) => match msg {
-                Ok(Some(Ok(Message::Text(t)))) => {
+            _ = ping.tick() => alive = send_frame(&mut ws, next_out(r#"{"type":"ping"}"#)).await,
+            msg = ws.next() => match msg {
+                Some(Ok(Message::Text(t))) => {
                     // anything that is not exactly the next authentic frame ends the connection
                     let Some(inner_text) = open(&recv_key, received, &t) else { break };
                     received += 1;
+                    last_rx = tokio::time::Instant::now();
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner_text) else { continue };
                     match v["type"].as_str() {
                         Some("clip") => accept_clip(&inner, &v["clip"], true),
+                        Some("deleted") => {
+                            if let Some(id) = v["id"].as_str().filter(|i| i.len() <= 64) {
+                                // pass it on only if it was news, so deletions cannot bounce around forever
+                                if forget_local(&inner, id) {
+                                    send_to_all(&inner, &serde_json::json!({"type": "deleted", "id": id}).to_string());
+                                }
+                            }
+                        }
                         Some("recent") => {
                             // newest first; only the newest, and only if it is fresh, may touch the clipboard
                             if let Some(list) = v["clips"].as_array() {
@@ -399,7 +466,7 @@ where
                         _ => {}
                     }
                 }
-                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => break,
             }
         }
@@ -588,7 +655,7 @@ mod tests {
         let c = dto("dup", &key, "once", &now());
         a.broadcast(&c);
         // a duplicate arriving later (replay) is ignored
-        a.inner.recent.lock().unwrap().clear();
+        a.inner.recent.lock().unwrap().clear(); // as if the sender forgot it, to prove the receiver dedupes by itself
         a.broadcast(&c);
         assert!(tokio::time::timeout(Duration::from_secs(2), b_in.recv()).await.unwrap().is_some());
         assert!(tokio::time::timeout(Duration::from_millis(300), b_in.recv()).await.is_err());
@@ -627,5 +694,56 @@ mod tests {
         a.broadcast(&dto("m1", &key, "over mdns", &now()));
         let got = tokio::time::timeout(Duration::from_secs(3), rb.recv()).await.unwrap().unwrap();
         assert_eq!(got.dto.id, "m1");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_clip_is_not_offered_again_and_cannot_be_brought_back() {
+        let key = [6u8; 32];
+        let (a, _a_in) = node(key, "aaaa").await;
+        let (b, mut b_in) = node(key, "bbbb").await;
+        a.broadcast(&dto("gone", &key, "private", &now()));
+        a.forget("gone");
+        // a device connecting now is not handed the deleted clip
+        b.connect(local(&a)).await.unwrap();
+        until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
+        assert!(tokio::time::timeout(Duration::from_millis(400), b_in.recv()).await.is_err());
+        // a peer that sends the deleted clip again is ignored
+        a.inner.deleted.lock().unwrap().clear(); // a no longer remembers the deletion, b still does
+        b.forget("gone");
+        a.broadcast(&dto("gone", &key, "private", &now()));
+        assert!(tokio::time::timeout(Duration::from_millis(400), b_in.recv()).await.is_err(), "tombstone beats a resend");
+        // and a clip that was not deleted still arrives
+        a.broadcast(&dto("fine", &key, "fine", &now()));
+        let got = tokio::time::timeout(Duration::from_secs(2), b_in.recv()).await.unwrap().unwrap();
+        assert_eq!(got.dto.id, "fine");
+    }
+
+    #[tokio::test]
+    async fn a_deletion_reaches_connected_devices_and_old_catch_up_clips_expire() {
+        let key = [2u8; 32];
+        let (a, _a_in) = node(key, "aaaa").await;
+        let (b, _b_in) = node(key, "bbbb").await;
+        a.connect(local(&b)).await.unwrap();
+        until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
+        b.broadcast(&dto("x", &key, "x", &now()));
+        a.forget("x");
+        until(|| b.inner.deleted.lock().unwrap().iter().any(|d| d == "x")).await;
+        assert!(b.inner.recent.lock().unwrap().iter().all(|(_, c)| c.id != "x"));
+        a.inner.recent.lock().unwrap().push_back((std::time::Instant::now() - RECENT_MAX_AGE - Duration::from_secs(1), dto("old", &key, "o", &now())));
+        assert!(recent_for_catch_up(&a.inner).iter().all(|c| c.id != "old"));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_sends_is_dropped_even_though_we_keep_pinging_it() {
+        let key = [1u8; 32];
+        let (tx_a, _a_in) = mpsc::unbounded_channel();
+        // a short idle limit; our own pings (every 25 s) must not be what keeps the connection alive
+        let a = Lan::start_with_idle_limit(Config { group_key: key, device_id: "aaaa".into() }, tx_a, false, Duration::from_millis(600)).await.unwrap();
+        let (b, _b_in) = node(key, "bbbb").await;
+        b.connect(local(&a)).await.unwrap();
+        until(|| a.peer_count() == 1).await;
+        // b is connected and healthy but sends nothing (its first ping is 25 s away)
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(a.peer_count(), 0, "a silent peer does not hold a slot");
     }
 }

@@ -220,6 +220,7 @@ mod tests {
 
     #[test]
     fn a_second_copy_reaches_the_first_and_a_wrong_token_does_not() {
+        let _env = crate::config::TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("clipsync-ipc-{}", uuid::Uuid::new_v4()));
         std::env::set_var("CLIPSYNC_HOME", &dir);
         let (tx, rx) = std::sync::mpsc::channel();
