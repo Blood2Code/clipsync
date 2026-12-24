@@ -43,6 +43,7 @@ class ClipSyncActivity : ComponentActivity() {
     private lateinit var password: EditText
     private lateinit var signIn: Button
     private lateinit var receive: Switch
+    private lateinit var lan: Switch
     private var tab = 0 // 0 = home, 1 = settings
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -58,6 +59,14 @@ class ClipSyncActivity : ComponentActivity() {
 
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         result.contents?.let(::pair)
+    }
+
+    private val localNetworkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+            store.lanSync = false
+            lan.isChecked = false
+            toast(getString(R.string.clipsync_lan_denied))
+        } else if (store.receiveEnabled && store.isPaired()) ReceiveService.start(this)
     }
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -96,6 +105,14 @@ class ClipSyncActivity : ComponentActivity() {
                 }
                 else -> { store.receiveEnabled = false; ReceiveService.stop(this) }
             }
+        }
+        lan = findViewById(R.id.clipsync_lan)
+        lan.setOnCheckedChangeListener { button, checked ->
+            if (!button.isPressed) return@setOnCheckedChangeListener // set by code, not by the user
+            store.lanSync = checked
+            if (checked && Build.VERSION.SDK_INT >= 37 && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
+                localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            else if (store.receiveEnabled && store.isPaired()) ReceiveService.start(this) // restarts the service with the new setting
         }
         findViewById<View>(R.id.cs_tab_home).setOnClickListener { tab = 0; showPages() }
         findViewById<View>(R.id.cs_tab_settings).setOnClickListener { tab = 1; showPages() }
@@ -163,6 +180,7 @@ class ClipSyncActivity : ComponentActivity() {
         maxKb.setText(store.maxKb.toString())
         enable.isChecked = store.keyboardAutoSend
         receive.isChecked = store.receiveEnabled
+        lan.isChecked = store.lanSync
         startReceiving() // the system may have stopped the service while the app was away
         refresh()
         showPages()

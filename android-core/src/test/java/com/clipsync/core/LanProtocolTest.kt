@@ -73,4 +73,15 @@ class LanProtocolTest {
         assertFalse(LanProtocol.validDeviceId("a".repeat(65)))
         assertFalse(LanProtocol.validDeviceId("has space"))
     }
+
+    @Test
+    fun deeplyNestedJsonIsRefusedBeforeItCanOverflowTheStack() {
+        val bomb = "[".repeat(100_000)
+        assertFalse(LanProtocol.shallow(bomb))
+        assertNull(LanProtocol.parseObject(bomb))
+        assertNull(LanProtocol.open(ByteArray(32), 0, "{\"n\":0,\"d\":" + bomb + "}"))
+        assertTrue("brackets inside strings do not count", LanProtocol.shallow("""{"a":{"b":[1,2,{"c":"[[[[[[[[[[[[[[[[[[[[[[[[["}]}"""))
+        assertTrue(LanProtocol.shallow("""{"a":"\\"," b":["x"]}"""))
+        assertNotNull(LanProtocol.parseObject("""{"type":"ping"}"""))
+    }
 }

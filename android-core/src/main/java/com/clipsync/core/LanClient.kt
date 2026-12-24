@@ -31,20 +31,39 @@ class LanClient(
     private val timer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "clipsync-lan-timer").apply { isDaemon = true } }
     private val peers = ConcurrentHashMap<String, Conn>()
     private val dialing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Sockets that are connecting or shaking hands, so [stop] can close them too. */
+    private val handshaking: MutableSet<RawWebSocket> = ConcurrentHashMap.newKeySet()
     private val seen = LinkedHashSet<String>()
     private val recent = ArrayDeque<Clip>()
     @Volatile private var stopped = false
 
     private class Clip(val id: String, val payload: String, val createdAt: String)
 
-    private inner class Conn(val ws: RawWebSocket, val peerId: String, val sendKey: ByteArray, val recvKey: ByteArray) {
-        private var sent = 0L
+    private inner class Conn(val ws: RawWebSocket, val peerId: String, val address: String, val sendKey: ByteArray, val recvKey: ByteArray) {
         @Volatile var lastFrame = System.nanoTime()
+        /** When the writer started the write it is in, 0 if idle: a write stuck for [WRITE_S] closes the connection. */
+        @Volatile var writing = 0L
+        private val queue = java.util.concurrent.LinkedBlockingQueue<String>(QUEUE)
 
-        @Synchronized
+        /** Never blocks: callers include the keyboard. A peer that does not keep up is dropped. */
         fun send(inner: String) {
-            ws.sendText(LanProtocol.seal(sendKey, sent, inner))
-            sent++
+            if (!queue.offer(inner)) ws.close()
+        }
+
+        /** One writer per connection, so a stalled peer can only stall its own thread. Counters are numbered here, in order. */
+        fun writeLoop() {
+            var sent = 0L
+            try {
+                while (true) {
+                    val inner = queue.take()
+                    writing = System.nanoTime()
+                    ws.sendText(LanProtocol.seal(sendKey, sent, inner))
+                    writing = 0
+                    sent++
+                }
+            } catch (e: Throwable) {
+                ws.close()
+            }
         }
     }
 
@@ -54,12 +73,13 @@ class LanClient(
     fun connect(host: String, port: Int) {
         if (stopped || port !in 1..65535) return
         val address = "$host:$port"
-        if (!dialing.add(address)) return
+        if (peers.values.any { it.address == address } || dialing.size >= MAX_DIALS || !dialing.add(address)) return
         pool.execute {
             try {
                 run(host, port)
-            } catch (e: Exception) {
-                // refused, wrong key, timeout, closed: the caller's discovery retries
+            } catch (e: Throwable) {
+                // refused, wrong key, timeout, closed, or a hostile peer's message that blew up a parser (StackOverflowError):
+                // never let it reach the thread's uncaught-exception handler, which would end the app
             } finally {
                 dialing.remove(address)
             }
@@ -81,6 +101,7 @@ class LanClient(
         stopped = true
         peers.values.forEach { it.ws.close() }
         peers.clear()
+        handshaking.forEach { it.close() }
         timer.shutdownNow()
         pool.shutdownNow()
     }
@@ -100,9 +121,12 @@ class LanClient(
     private fun run(host: String, port: Int) {
         val ws = RawWebSocket(host, port)
         var conn: Conn? = null
+        handshaking.add(ws)
+        // an absolute deadline for connect + upgrade + handshake: a peer that answers one byte at a time cannot hold the thread
+        val deadline = timer.schedule({ ws.close() }, HANDSHAKE_TOTAL_S, TimeUnit.SECONDS)
         try {
             ws.connect(HANDSHAKE_MS)
-            val hello = JSONObject(ws.readText())
+            val hello = LanProtocol.parseObject(ws.readText()) ?: return
             val sn = hello.optString("nonce")
             val sid = hello.optString("id")
             if (hello.optString("type") != "hello" || hello.optInt("v") != LanProtocol.VERSION || sn.isEmpty() || sn.length > 64 ||
@@ -112,19 +136,26 @@ class LanClient(
                 JSONObject().put("type", "auth").put("nonce", cn).put("id", deviceId)
                     .put("mac", LanProtocol.clientMac(authKey, sn, cn, deviceId, sid)).toString()
             )
-            val ready = JSONObject(ws.readText())
+            val ready = LanProtocol.parseObject(ws.readText()) ?: return
             // the Mac proves it holds the group key too, so a stranger cannot make us trust it
             if (ready.optString("type") != "ready" || !LanProtocol.same(LanProtocol.serverMac(authKey, sn, cn, deviceId, sid), ready.optString("mac"))) return
             val keys = LanProtocol.sessionKeys(authKey, sn, cn, deviceId, sid)
-            val c = Conn(ws, sid, keys.dialerToListener, keys.listenerToDialer)
+            val c = Conn(ws, sid, "$host:$port", keys.dialerToListener, keys.listenerToDialer)
             if (stopped || peers.putIfAbsent(sid, c) != null) return // one connection per device
             conn = c
+            deadline.cancel(false)
+            handshaking.remove(ws)
+            ws.allowLargeMessages()
             onPeers(peers.size)
             ws.setReadTimeout(0)
+            pool.execute(c::writeLoop)
             val ping = timer.scheduleAtFixedRate({ runCatching { c.send("""{"type":"ping"}""") }.onFailure { ws.close() } }, PING_S, PING_S, TimeUnit.SECONDS)
             // a peer that sends nothing authentic for IDLE_S is dropped, whatever else it sends
+            // (runs on the timer thread, which never writes to a socket)
             val watchdog = timer.scheduleAtFixedRate({
-                if (System.nanoTime() - c.lastFrame > TimeUnit.SECONDS.toNanos(IDLE_S)) ws.close()
+                val now = System.nanoTime()
+                val stuck = c.writing != 0L && now - c.writing > TimeUnit.SECONDS.toNanos(WRITE_S)
+                if (stuck || now - c.lastFrame > TimeUnit.SECONDS.toNanos(IDLE_S)) ws.close()
             }, 5, 5, TimeUnit.SECONDS)
             try {
                 c.send(recentFrame())
@@ -140,13 +171,15 @@ class LanClient(
                 watchdog.cancel(false)
             }
         } finally {
+            deadline.cancel(false)
+            handshaking.remove(ws)
             ws.close()
             if (conn != null && peers.remove(conn.peerId, conn)) onPeers(peers.size)
         }
     }
 
     private fun handle(c: Conn, inner: String) {
-        val v = runCatching { JSONObject(inner) }.getOrNull() ?: return
+        val v = LanProtocol.parseObject(inner) ?: return
         when (v.optString("type")) {
             "clip" -> {
                 val clip = v.optJSONObject("clip") ?: return
@@ -232,6 +265,10 @@ class LanClient(
 
     companion object {
         private const val HANDSHAKE_MS = 5000
+        private const val HANDSHAKE_TOTAL_S = 10L
+        private const val WRITE_S = 10L
+        private const val QUEUE = 64
+        private const val MAX_DIALS = 8
         private const val PING_S = 25L
         private const val IDLE_S = 75L
         private const val MAX_ID = 64

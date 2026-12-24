@@ -20,7 +20,7 @@ import java.util.Base64
  * Text messages only (that is all the protocol uses); fragments are put together; ping is answered; at most
  * [maxMessage] bytes per message. Reading is blocking: call [readText] from one thread, [sendText] from any.
  */
-internal class RawWebSocket(private val host: String, private val port: Int, private val maxMessage: Int = 2 * 1024 * 1024) {
+internal class RawWebSocket(private val host: String, private val port: Int, @Volatile private var maxMessage: Int = HANDSHAKE_MAX_MESSAGE) {
     class Closed(message: String) : IOException(message)
 
     private val socket = Socket()
@@ -57,6 +57,11 @@ internal class RawWebSocket(private val host: String, private val port: Int, pri
         val accept = lines.firstOrNull { it.startsWith("sec-websocket-accept:", ignoreCase = true) }?.substringAfter(':')?.trim()
         if (accept != expected) throw IOException("bad Sec-WebSocket-Accept")
         input = DataInputStream(buffered)
+    }
+
+    /** After the handshake the peer is authenticated and may send clips up to [LARGE_MESSAGE] bytes. */
+    fun allowLargeMessages() {
+        maxMessage = LARGE_MESSAGE
     }
 
     /** How long a read may block before it throws [java.net.SocketTimeoutException]; 0 = forever. */
@@ -129,6 +134,12 @@ internal class RawWebSocket(private val host: String, private val port: Int, pri
             out.write(masked)
             out.flush()
         }
+    }
+
+    companion object {
+        /** Until the peer has proved it holds the group key it may send only a few KiB. */
+        const val HANDSHAKE_MAX_MESSAGE = 4096
+        const val LARGE_MESSAGE = 2 * 1024 * 1024
     }
 
     fun close() {

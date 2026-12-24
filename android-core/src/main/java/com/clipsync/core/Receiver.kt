@@ -98,6 +98,11 @@ class Receiver(
         }
     }
 
+    /** A clip that came straight from a device on this network ([LanClient]): same checks and callbacks as one from the server. */
+    fun deliverFromLan(id: String, payload: String, apply: Boolean) {
+        if (!stopped) handle(id, payload, apply)
+    }
+
     private fun handle(id: String, payload: String, apply: Boolean) {
         synchronized(seen) {
             if (!seen.add(id)) return

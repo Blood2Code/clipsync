@@ -62,6 +62,10 @@
     <string name="clipsync_set_send_sub" translatable="false">Texts, images and files go to your other devices</string>
     <string name="clipsync_set_receive" translatable="false">Receive from other devices</string>
     <string name="clipsync_set_receive_sub" translatable="false">Keeps a connection open in the background</string>
+    <string name="clipsync_set_lan" translatable="false">Sync directly on this network</string>
+    <string name="clipsync_set_lan_sub" translatable="false">Also talks to your Mac on the same Wi-Fi without the server. Needs "Receive from other devices". Allow access to devices on your network when asked.</string>
+    <string name="clipsync_lan_denied" translatable="false">Without access to devices on your network, direct sync cannot work.</string>
+    <string name="clipsync_lan_direct" translatable="false">Waiting for clips · direct</string>
     <string name="clipsync_set_battery" translatable="false">Battery: allow background use</string>
     <string name="clipsync_set_battery_sub" translatable="false">Needed on Xiaomi and Samsung so receiving keeps working</string>
     <string name="clipsync_set_maxkb" translatable="false">Largest text to send (KB)</string>

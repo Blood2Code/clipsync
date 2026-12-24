@@ -44,6 +44,9 @@ object Sender {
             .put("createdAt", Instant.now().toString())
             .put("groupId", store.groupId)
         store.queueFile(id).writeText(entry.toString())
+        // Macs on this network get it first and even without a server; the server path below dedupes by id on their side.
+        // (Text only: an image or file announcement would reach the Mac before its blob is uploaded.)
+        LanHub.broadcast(id, entry.getString("payload"), entry.getString("createdAt"))
 
         val request = OneTimeWorkRequestBuilder<SendWorker>()
             .setInputData(workDataOf("id" to id))

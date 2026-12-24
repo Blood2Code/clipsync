@@ -35,6 +35,11 @@ class Store(context: Context) {
         get() = prefs.getBoolean("receive_enabled", false)
         set(v) = prefs.edit().putBoolean("receive_enabled", v).apply()
 
+    /** Also sync directly with the Macs on the same network. Off until the user turns it on. */
+    var lanSync: Boolean
+        get() = prefs.getBoolean("lan_sync", false)
+        set(v) = prefs.edit().putBoolean("lan_sync", v).apply()
+
     var authFailed: Boolean
         get() = prefs.getBoolean("auth_failed", false)
         set(v) = prefs.edit().putBoolean("auth_failed", v).apply()

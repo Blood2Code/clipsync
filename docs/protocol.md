@@ -141,6 +141,12 @@ same-network sync off and on.
 Deduplicate by clip id (the server may deliver the same clip too). Of a `recent` list, write only the newest to the clipboard,
 and only if it is under 60 seconds old; show the rest in the history.
 
+**A dialer treats the listener as untrusted.** The mDNS tag is visible to everyone on the network, so a stranger can advertise it
+and make a phone dial them. Until the listener has proved it holds the group key, accept only small messages (the reference client
+allows 4 KiB), refuse JSON nested more than 16 deep before parsing it (a recursive parser can overflow the stack), put an absolute
+deadline of 10 s on connect, upgrade and handshake together, and never let a parse error escape the connection's thread.
+Never write to a socket from the thread that decides whether to drop it, and give each peer a bounded outgoing queue.
+
 **What the network can do.** An attacker on the same Wi-Fi can see that a device exists and open a connection, but gets
 nothing before the handshake; cannot read clips (AES-GCM under the group key) and cannot forge, replay or reorder frames
 (session MAC and counter). They can still cut the connection or delay traffic.

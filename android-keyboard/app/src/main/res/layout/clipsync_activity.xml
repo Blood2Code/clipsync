@@ -52,6 +52,8 @@
                     <TextView style="@style/cs_hint" android:text="@string/clipsync_set_send_sub" />
                     <Switch android:id="@+id/clipsync_receive" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="56dp" android:padding="16dp" android:text="@string/clipsync_set_receive" android:textSize="16sp" android:textColor="#14181F" />
                     <TextView style="@style/cs_hint" android:text="@string/clipsync_set_receive_sub" />
+                    <Switch android:id="@+id/clipsync_lan" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="56dp" android:padding="16dp" android:text="@string/clipsync_set_lan" android:textSize="16sp" android:textColor="#14181F" />
+                    <TextView style="@style/cs_hint" android:text="@string/clipsync_set_lan_sub" />
                 </LinearLayout>
                 <TextView style="@style/cs_section" android:text="@string/clipsync_sec_phone" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/cs_card">

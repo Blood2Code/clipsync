@@ -15,6 +15,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.clipsync.core.ClipMarker
+import com.clipsync.core.LanClient
+import com.clipsync.core.LanDiscovery
+import com.clipsync.core.LanHub
 import com.clipsync.core.Receiver
 import com.clipsync.core.Store
 import helium314.keyboard.latin.R
@@ -25,6 +28,8 @@ import helium314.keyboard.latin.R
  */
 class ReceiveService : Service() {
     private var receiver: Receiver? = null
+    private var lan: LanClient? = null
+    private var lanDiscovery: LanDiscovery? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val main = Handler(Looper.getMainLooper())
 
@@ -48,6 +53,7 @@ class ReceiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        stopLan()
         receiver?.stop()
         receiver = Receiver(
             serverUrl = store.serverUrl,
@@ -62,8 +68,34 @@ class ReceiveService : Service() {
             // writing a file (up to 25 MB) happens on the receiver's thread; only the clipboard call needs the main thread
             onFile = { _, meta, bytes -> if (store.token() == token && !store.paused) saveFile(store, meta, bytes) },
         ).also { it.start() }
+        startLan(store, key, token)
         watchNetwork()
         return START_STICKY
+    }
+
+    /**
+     * Also talk to the Macs on this Wi-Fi directly, without the server on the path. Only while the user has turned it on;
+     * the server connection above stays, for sign-in, files and when no Mac is on this network.
+     */
+    private fun startLan(store: Store, key: ByteArray, token: String) {
+        if (!store.lanSync) return
+        val rec = receiver ?: return
+        val client = LanClient(
+            groupKey = key,
+            onClip = { id, payload, apply -> if (store.token() == token) rec.deliverFromLan(id, payload, apply) },
+            onPeers = { n -> main.post { if (store.token() == token) update(if (n > 0) getString(R.string.clipsync_lan_direct) else lastText.ifEmpty { getString(R.string.clipsync_recv_connected) }) } },
+        )
+        lan = client
+        LanHub.client = client
+        lanDiscovery = LanDiscovery(this, key) { host, port -> client.connect(host, port) }.also { it.start() }
+    }
+
+    private fun stopLan() {
+        lanDiscovery?.stop()
+        lanDiscovery = null
+        if (LanHub.client === lan) LanHub.client = null
+        lan?.stop()
+        lan = null
     }
 
     private fun putOnClipboard(store: Store, text: String) {
@@ -163,6 +195,7 @@ class ReceiveService : Service() {
     }
 
     override fun onDestroy() {
+        stopLan()
         receiver?.stop()
         receiver = null
         networkCallback?.let { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) }

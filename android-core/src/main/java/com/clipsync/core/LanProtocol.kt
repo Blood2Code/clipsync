@@ -77,7 +77,7 @@ object LanProtocol {
 
     /** The inner frame if this is exactly frame number [expected] with a valid MAC, else null. */
     fun open(key: ByteArray, expected: Long, text: String): String? {
-        val v = try { JSONObject(text) } catch (e: Exception) { return null }
+        val v = parseObject(text) ?: return null
         if (!v.has("n") || !v.has("d") || !v.has("m")) return null
         val n = v.optLong("n", -1)
         val d = v.opt("d") as? String ?: return null
@@ -85,6 +85,29 @@ object LanProtocol {
         if (n != expected) return null
         return if (same(b64.encodeToString(mac(key, "clipsync-lan-frame", n.toString(), d)), m)) d else null
     }
+
+    /**
+     * org.json parses recursively: a message made of thousands of `[` would end in a StackOverflowError, which kills the app.
+     * This linear scan refuses nesting deeper than [maxDepth] (brackets inside strings are skipped) before anything is parsed.
+     */
+    fun shallow(text: String, maxDepth: Int = 16): Boolean {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in text) {
+            if (inString) {
+                if (escaped) escaped = false else if (ch == '\\') escaped = true else if (ch == '"') inString = false
+            } else when (ch) {
+                '"' -> inString = true
+                '{', '[' -> if (++depth > maxDepth) return false
+                '}', ']' -> depth--
+            }
+        }
+        return true
+    }
+
+    /** Parses a frame from the network, or null if it is too deeply nested or not JSON. */
+    fun parseObject(text: String): JSONObject? = if (!shallow(text)) null else try { JSONObject(text) } catch (e: Exception) { null }
 
     fun newNonce(): String = b64.encodeToString(ByteArray(16).also(random::nextBytes))
 
