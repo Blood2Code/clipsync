@@ -23,7 +23,7 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
   PNG screenshots are re-encoded as lossless WebP, photos stay JPEG/WebP, and a 240 px preview arrives first. The bytes travel
   as one raw encrypted blob (no base64, no JSON) over a separate endpoint; see `tests/vectors/blob.json` for the format.
 - Windows and Linux use the same agent as the Mac; ready-made binaries come from the GitHub Actions run (artifacts) or from a release tagged `agent-v*`.
-- Files (up to 25 MB): copy a file in Finder / Explorer / the file manager and it arrives on your other devices; share any file to ClipSync on
+- Files (up to 25 MB; up to 50 MB straight between devices on the same Wi-Fi): copy a file in Finder / Explorer / the file manager and it arrives on your other devices; share any file to ClipSync on
   Android; drop one on the web page. Received files are saved (never opened) under a safe name: `~/Downloads/ClipSync` on computers,
   `Downloads/ClipSync` on Android, a download on the web. Runnable types (`.exe`, `.sh`, `.dmg`, ...) get `.download` appended. The name rules are
   in `scripts/gen-filename-vectors.mjs` / `tests/vectors/filename.json` and are identical on every client. Folders are not sent (zip them first).

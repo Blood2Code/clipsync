@@ -78,7 +78,8 @@ object Sender {
         val id = UUID.randomUUID().toString()
         val blobId = UUID.randomUUID().toString()
         val meta = Blob.ImageMeta(blobId, prepared.mime, prepared.w, prepared.h, prepared.bytes.size.toLong(), prepared.thumb, "image/jpeg")
-        store.blobFile(id).writeBytes(Blob.seal(key, blobId, prepared.bytes))
+        val sealed = Blob.seal(key, blobId, prepared.bytes)
+        store.blobFile(id).writeBytes(sealed)
         val entry = JSONObject()
             .put("id", id)
             .put("payload", Crypto.encrypt(key, Blob.encodeImageMeta(meta)))
@@ -86,6 +87,9 @@ object Sender {
             .put("groupId", store.groupId)
             .put("blobId", blobId)
         store.queueFile(id).writeText(entry.toString())
+        // Macs on this network fetch the bytes from us; the others get them from the server below
+        LanHub.offerBlob(blobId, sealed)
+        LanHub.broadcast(id, entry.getString("payload"), entry.getString("createdAt"))
         schedule(ctx, id)
         immediate.execute { SendWorker.deliver(ctx, id) }
         return SendOutcome.Queued
@@ -104,22 +108,36 @@ object Sender {
         } catch (e: Exception) {
             return SendOutcome.Rejected((e as? Images.ImageException)?.message ?: "Could not read the file")
         }
+        // over 25 MB only a device on this network can take it (the server cannot): up to 50 MB while one is connected
+        val onNetwork = LanHub.peerCount() > 0
         val bytes = try {
-            Images.readLimited(ctx, uri, Blob.MAX_FILE_BYTES, "file")
+            Images.readLimited(ctx, uri, if (onNetwork) Blob.MAX_LAN_FILE_BYTES else Blob.MAX_FILE_BYTES, "file")
         } catch (e: Images.ImageException) {
-            return SendOutcome.Rejected(e.message ?: "Could not read the file")
+            val hint = if (onNetwork) "" else " (up to 50 MB can be sent to a device on the same network, but none is connected)"
+            return SendOutcome.Rejected((e.message ?: "Could not read the file") + hint)
         }
         val id = UUID.randomUUID().toString()
         val blobId = UUID.randomUUID().toString()
         val meta = Blob.FileMeta(blobId, name, mime.take(200), bytes.size.toLong())
-        store.blobFile(id).writeBytes(Blob.seal(key, blobId, bytes))
+        val sealed = Blob.seal(key, blobId, bytes)
+        val payload = Crypto.encrypt(key, Blob.encodeFileMeta(meta))
+        val createdAt = Instant.now().toString()
+        if (bytes.size > Blob.MAX_FILE_BYTES) {
+            // too big for the server: it exists only here, for devices on this network
+            LanHub.offerBlob(blobId, sealed)
+            LanHub.broadcast(id, payload, createdAt)
+            return SendOutcome.Queued
+        }
+        store.blobFile(id).writeBytes(sealed)
         val entry = JSONObject()
             .put("id", id)
-            .put("payload", Crypto.encrypt(key, Blob.encodeFileMeta(meta)))
-            .put("createdAt", Instant.now().toString())
+            .put("payload", payload)
+            .put("createdAt", createdAt)
             .put("groupId", store.groupId)
             .put("blobId", blobId)
         store.queueFile(id).writeText(entry.toString())
+        LanHub.offerBlob(blobId, sealed)
+        LanHub.broadcast(id, payload, createdAt)
         schedule(ctx, id)
         immediate.execute { SendWorker.deliver(ctx, id) }
         return SendOutcome.Queued

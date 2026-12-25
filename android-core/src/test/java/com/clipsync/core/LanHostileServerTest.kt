@@ -50,7 +50,7 @@ class LanHostileServerTest {
         val uncaught = AtomicReference<Throwable?>()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught.set(e) }
-        val client = LanClient(ByteArray(32) { 1 }, onClip = { _, _, _ -> })
+        val client = LanClient(ByteArray(32) { 1 }, onClip = { _, _, _, _ -> })
         try {
             client.connect("127.0.0.1", server.localPort)
             Thread.sleep(1500)

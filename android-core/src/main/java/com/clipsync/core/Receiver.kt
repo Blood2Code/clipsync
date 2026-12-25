@@ -99,11 +99,14 @@ class Receiver(
     }
 
     /** A clip that came straight from a device on this network ([LanClient]): same checks and callbacks as one from the server. */
-    fun deliverFromLan(id: String, payload: String, apply: Boolean) {
-        if (!stopped) handle(id, payload, apply)
+    fun deliverFromLan(id: String, payload: String, apply: Boolean, peer: String) {
+        if (!stopped) handle(id, payload, apply, peer)
     }
 
-    private fun handle(id: String, payload: String, apply: Boolean) {
+    /** Set while the same-network client runs: fetches a sealed blob straight from a device on this network. */
+    @Volatile var lanFetch: ((peer: String, blobId: String, maxSealed: Long) -> ByteArray)? = null
+
+    private fun handle(id: String, payload: String, apply: Boolean, peer: String? = null) {
         synchronized(seen) {
             if (!seen.add(id)) return
             if (seen.size > 200) seen.remove(seen.first())
@@ -124,20 +127,38 @@ class Receiver(
         }
         val image = Blob.parseImageMeta(text)
         if (image != null) {
-            if (apply) scheduler.execute { fetchImage(id, image) }
+            if (apply) scheduler.execute { fetchImage(id, image, peer) }
             return
         }
         val file = Blob.parseFileMeta(text)
         if (file != null) {
-            if (apply) scheduler.execute { fetchFile(id, file) }
+            if (apply) scheduler.execute { fetchFile(id, file, peer) }
             return
         }
         if (apply) onClip(id, text)
     }
 
-    private fun fetchFile(id: String, meta: Blob.FileMeta) {
+    /**
+     * The sealed bytes of a blob: from the device that sent the clip if it is on this network, else from the server.
+     * A blob over [serverLimit] exists only on the sending device.
+     */
+    private fun sealedBlob(blobId: String, size: Long, peer: String?, serverLimit: Long): ByteArray {
+        var why = "it was not sent from this network"
+        val lan = lanFetch
+        if (peer != null && lan != null) {
+            try {
+                return lan(peer, blobId, Blob.maxBlobBytes(size))
+            } catch (e: java.io.IOException) {
+                why = e.message ?: "no answer"
+            }
+        }
+        if (size > serverLimit) throw Api.ApiException("It is over ${serverLimit / 1048576} MB, so it can only come straight from the other device on the same network ($why)")
+        return Api.getBlob(serverUrl, token, blobId, Blob.maxBlobBytes(size))
+    }
+
+    private fun fetchFile(id: String, meta: Blob.FileMeta, peer: String?) {
         try {
-            val blob = Api.getBlob(serverUrl, token, meta.blob, Blob.maxBlobBytes(meta.size))
+            val blob = sealedBlob(meta.blob, meta.size, peer, Blob.MAX_FILE_BYTES)
             val bytes = Blob.open(key, meta.blob, blob)
             if (bytes.size.toLong() != meta.size) throw Blob.BlobException("size mismatch")
             onFile(id, meta, bytes)
@@ -149,9 +170,9 @@ class Receiver(
     }
 
     /** Download, authenticate (the blob id is bound into the encryption) and sanity-check, then hand over the bytes. */
-    private fun fetchImage(id: String, meta: Blob.ImageMeta) {
+    private fun fetchImage(id: String, meta: Blob.ImageMeta, peer: String?) {
         try {
-            val blob = Api.getBlob(serverUrl, token, meta.blob, Blob.maxBlobBytes(meta.size))
+            val blob = sealedBlob(meta.blob, meta.size, peer, Blob.MAX_IMAGE_BYTES)
             val bytes = Blob.open(key, meta.blob, blob)
             Images.check(bytes, meta)
             onImage(id, meta, bytes)

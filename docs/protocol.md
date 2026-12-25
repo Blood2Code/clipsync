@@ -32,7 +32,7 @@ Vectors: `tests/vectors/crypto.json`.
 Images and files are still clips whose **text** announces a blob:
 
 - image: `clipsync:image:v1:{"blob":"<uuid>","mime":"image/webp|jpeg|png|gif","w":int,"h":int,"size":int,"thumb":"<base64>"?,"thumbMime":"..."?}` (size ≤ 10 MiB)
-- file: `clipsync:file:v1:{"blob":"<uuid>","name":"...","mime":"...","size":int}` (size ≤ 25 MiB)
+- file: `clipsync:file:v1:{"blob":"<uuid>","name":"...","mime":"...","size":int}` (size ≤ 25 MiB through the server; up to 50 MiB when the blob travels directly, see section 5)
 
 Parse leniently, validate strictly (`blob` is a UUID, sizes are in range). A client that does not know these prefixes simply shows the line.
 **`name` is untrusted**: pass it through the safe-name rules (`tests/vectors/filename.json`) before using it as a file name.
@@ -95,7 +95,7 @@ Send `{"type":"ping"}` about every 25 seconds. Reconnect with exponential backof
 Devices of one group on the same network can exchange clips directly. The server is still needed to sign in and pair, for
 the web page, and as the fallback; nothing here replaces it. Clips are the same encrypted `payload` strings as above, so
 a client that already encrypts and decrypts clips only needs a new transport. Reference: [`agent/src/lan.rs`](../agent/src/lan.rs).
-Text clips travel directly; images and files are announced directly but their blobs are still fetched from the server.
+Text clips travel directly. Images and files are announced directly too, and their blobs are fetched straight from the device that sent the clip (below); the server is the fallback for blobs it can hold (images up to 10 MiB, files up to 25 MiB). **Files between 25 and 50 MiB exist only on the sending device and travel only on the same network.**
 
 **Discovery (mDNS / DNS-SD).** Advertise and browse `_clipsync._tcp.local.` with TXT records
 `t` = `base64url(HKDF-SHA256(groupKey, salt = 32 zero bytes, info = "clipsync/v2/lan-id")[0..9])` (same for all devices of the
@@ -150,6 +150,12 @@ Never write to a socket from the thread that decides whether to drop it, and giv
 **What the network can do.** An attacker on the same Wi-Fi can see that a device exists and open a connection, but gets
 nothing before the handshake; cannot read clips (AES-GCM under the group key) and cannot forge, replay or reorder frames
 (session MAC and counter). They can still cut the connection or delay traffic.
+
+**Blobs over the network.** The announcement clip is the same `clipsync:image:v1:` / `clipsync:file:v1:` text as always (a file's `size` may be up to 50 MiB). The sender keeps the sealed blob (the exact CSB1 bytes it would upload) for an hour (at most ~120 MiB in all, newest kept). The receiver asks the device that sent the clip, inside the authenticated session:
+- `{"type":"blob_get","id":"<blob uuid>"}` → `{"type":"blob_head","id":...,"size":<sealed length>}` and then `{"type":"blob_data","id":...,"i":0,"d":"<standard base64>"}`, `i` = 1, 2, ... with 192 KiB of raw bytes per frame until `size` bytes were sent; or `{"type":"blob_none","id":...}` if it does not have it.
+- The receiver accepts a `blob_*` frame only from the device it asked and only while it waits for that id; it refuses a `size` above the limit it expects (`size + 20 + (size / 65536 + 1) * 16` for the announced plain size), requires `i` to count up from 0 with no gaps and the byte total to equal `size`, and gives up after 10 s without an answer or 20 s without a chunk. A second `blob_get` for an id replaces the first answer; stale chunks that arrive before the new `blob_head` are skipped.
+- The sender sends one blob frame per turn so pings, clips and deletions are never held back, serves at most 4 blobs per device at once, and never lets a transfer fill the queue that clips use.
+- Nothing needs to be trusted beyond what the session already proves: the blob is end-to-end encrypted with the group key and the blob id as AAD, so the receiver decrypts it exactly as one from the server, and a wrong or swapped blob fails to open.
 
 **Revoked devices.** The handshake proves possession of the group key, not that the server still trusts the device. A device
 that was removed from the account keeps the group key it already had, so until the group key is rotated it could still talk to

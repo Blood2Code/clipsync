@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 class LanClient(
     groupKey: ByteArray,
     /** A clip arrived (still encrypted). [apply] is false for old catch-up clips: show them, do not overwrite the clipboard. */
-    private val onClip: (id: String, payload: String, apply: Boolean) -> Unit,
+    private val onClip: (id: String, payload: String, apply: Boolean, peer: String) -> Unit,
     /** A peer says this clip was deleted. */
     private val onDeleted: (id: String) -> Unit = {},
     private val onPeers: (count: Int) -> Unit = {},
@@ -36,6 +36,8 @@ class LanClient(
     private val seen = LinkedHashSet<String>()
     private val recent = ArrayDeque<Clip>()
     @Volatile private var stopped = false
+    private val blobs = BlobCache()
+    private val fetches = ConcurrentHashMap<String, Fetch>()
 
     private class Clip(val id: String, val payload: String, val createdAt: String)
 
@@ -48,6 +50,19 @@ class LanClient(
         /** Never blocks: callers include the keyboard. A peer that does not keep up is dropped. */
         fun send(inner: String) {
             if (!queue.offer(inner)) ws.close()
+        }
+
+        /** Blobs we are sending to this peer, by blob id; a new request for the same id replaces (cancels) the old one. */
+        val uploads = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
+
+        /** For big transfers: waits while the queue is busy, so a transfer never crowds out clips and pings (or gets the peer dropped). */
+        fun sendPaced(inner: String, cancelled: java.util.concurrent.atomic.AtomicBoolean): Boolean {
+            val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(WRITE_S)
+            while (queue.size > QUEUE / 4) {
+                if (cancelled.get() || stopped || System.nanoTime() > limit) return false
+                Thread.sleep(2)
+            }
+            return queue.offer(inner)
         }
 
         /** One writer per connection, so a stalled peer can only stall its own thread. Counters are numbered here, in order. */
@@ -68,6 +83,47 @@ class LanClient(
     }
 
     fun peerCount(): Int = peers.size
+
+    /** Keeps a sealed blob so devices on this network can fetch it from us. */
+    fun offerBlob(id: String, sealed: ByteArray) {
+        if (validBlobId(id)) blobs.put(id, sealed)
+    }
+
+    /**
+     * Fetches the sealed blob [blobId] straight from [peer] (at most [maxSealed] bytes). Blocks: call it off the main thread.
+     * The caller decrypts it with [Blob.open], which also proves it is the right blob (the id is part of the encryption).
+     * @throws java.io.IOException with a reason that can be shown to the user
+     */
+    fun fetchBlob(peer: String, blobId: String, maxSealed: Long): ByteArray {
+        if (!validBlobId(blobId)) throw java.io.IOException("bad blob id")
+        val conn = peers[peer] ?: throw java.io.IOException("that device is not connected")
+        val fetch = Fetch(peer)
+        if (fetches.putIfAbsent(blobId, fetch) != null) throw java.io.IOException("already being fetched")
+        try {
+            conn.send(JSONObject().put("type", "blob_get").put("id", blobId).toString())
+            // chunks of an earlier, abandoned answer to the same id may still be on their way: skip them
+            var first = fetch.queue.poll(BLOB_HEAD_WAIT_S, TimeUnit.SECONDS)
+            while (first is BlobMsg.Data) first = fetch.queue.poll(BLOB_HEAD_WAIT_S, TimeUnit.SECONDS)
+            val size = when (first) {
+                is BlobMsg.Head -> if (first.size in 36..maxSealed) first.size.toInt() else throw java.io.IOException("the file is larger than allowed")
+                is BlobMsg.Missing -> throw java.io.IOException("that device no longer has it")
+                else -> throw java.io.IOException("that device did not answer")
+            }
+            val out = java.io.ByteArrayOutputStream(size)
+            var next = 0L
+            while (out.size() < size) {
+                val m = fetch.queue.poll(BLOB_STALL_S, TimeUnit.SECONDS)
+                if (m is BlobMsg.Data && m.index == next && m.bytes.isNotEmpty() && out.size() + m.bytes.size <= size) {
+                    out.write(m.bytes)
+                    next++
+                } else if (m is BlobMsg.Missing) throw java.io.IOException("that device no longer has it")
+                else throw java.io.IOException("the transfer broke off")
+            }
+            return out.toByteArray()
+        } finally {
+            fetches.remove(blobId, fetch)
+        }
+    }
 
     /** Dials a Mac found on the network. Does nothing if we are already connected to or dialling that address. */
     fun connect(host: String, port: Int) {
@@ -183,7 +239,7 @@ class LanClient(
         when (v.optString("type")) {
             "clip" -> {
                 val clip = v.optJSONObject("clip") ?: return
-                if (accept(clip, apply = true) == Accepted.DELETED) runCatching { c.send(deletedFrame(clip.optString("id"))) }
+                if (accept(clip, apply = true, peer = c.peerId) == Accepted.DELETED) runCatching { c.send(deletedFrame(clip.optString("id"))) }
             }
             "deleted" -> {
                 val id = v.optString("id")
@@ -191,6 +247,42 @@ class LanClient(
                     onDeleted(id)
                     sendAll(deletedFrame(id))
                 }
+            }
+            "blob_get" -> {
+                val id = v.optString("id")
+                if (!validBlobId(id)) return
+                val data = blobs.get(id)
+                if (data == null) {
+                    c.send(JSONObject().put("type", "blob_none").put("id", id).toString())
+                    return
+                }
+                // asking again means the first answer is no longer wanted: start over
+                val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                c.uploads.put(id, cancelled)?.set(true)
+                if (c.uploads.size > MAX_UPLOADS_PER_PEER) { c.uploads.remove(id); return }
+                pool.execute {
+                    try {
+                        upload(c, id, data, cancelled)
+                    } catch (e: Throwable) {
+                        c.ws.close()
+                    } finally {
+                        c.uploads.remove(id, cancelled)
+                    }
+                }
+            }
+            "blob_head", "blob_data", "blob_none" -> {
+                val id = v.optString("id")
+                // only the device we asked may answer, and only while we are waiting
+                val f = fetches[id]?.takeIf { it.peer == c.peerId } ?: return
+                val msg: BlobMsg = when (v.optString("type")) {
+                    "blob_head" -> BlobMsg.Head(v.optLong("size", -1))
+                    "blob_none" -> BlobMsg.Missing
+                    else -> {
+                        val bytes = try { java.util.Base64.getDecoder().decode(v.optString("d")) } catch (e: IllegalArgumentException) { return }
+                        BlobMsg.Data(v.optLong("i", -1), bytes)
+                    }
+                }
+                f.queue.offer(msg)
             }
             "recent" -> {
                 // deletions first, so a clip deleted while we were away is not shown
@@ -204,22 +296,70 @@ class LanClient(
                 // newest first on the wire; hand them over oldest first, and only the newest fresh one may touch the clipboard
                 for (i in minOf(list.length(), RECENT) - 1 downTo 0) {
                     val clip = list.optJSONObject(i) ?: continue
-                    accept(clip, apply = i == 0 && fresh(clip.optString("createdAt")))
+                    accept(clip, apply = i == 0 && fresh(clip.optString("createdAt")), peer = c.peerId)
                 }
             }
         }
     }
 
+    private fun upload(c: Conn, id: String, data: ByteArray, cancelled: java.util.concurrent.atomic.AtomicBoolean) {
+        if (!c.sendPaced(JSONObject().put("type", "blob_head").put("id", id).put("size", data.size).toString(), cancelled)) return
+        var offset = 0
+        var index = 0L
+        while (offset < data.size) {
+            if (cancelled.get() || stopped) return
+            val end = minOf(offset + BLOB_FRAME_BYTES, data.size)
+            val d = java.util.Base64.getEncoder().encodeToString(data.copyOfRange(offset, end))
+            if (!c.sendPaced(JSONObject().put("type", "blob_data").put("id", id).put("i", index).put("d", d).toString(), cancelled)) {
+                c.ws.close() // the peer does not keep up
+                return
+            }
+            offset = end
+            index++
+        }
+    }
+
+    private sealed interface BlobMsg {
+        class Head(val size: Long) : BlobMsg
+        class Data(val index: Long, val bytes: ByteArray) : BlobMsg
+        data object Missing : BlobMsg
+    }
+
+    private class Fetch(val peer: String) {
+        val queue = java.util.concurrent.LinkedBlockingQueue<BlobMsg>()
+    }
+
+    /** Sealed blobs we can serve, newest first, bounded by size and age. */
+    private class BlobCache {
+        private class Item(val id: String, val data: ByteArray, val at: Long = System.nanoTime())
+        private val items = ArrayDeque<Item>()
+
+        @Synchronized
+        fun put(id: String, data: ByteArray) {
+            items.removeAll { it.id == id || expired(it) }
+            items.addFirst(Item(id, data))
+            while (items.size > 1 && items.sumOf { it.data.size.toLong() } > BLOB_CACHE_BYTES) items.removeLast()
+        }
+
+        @Synchronized
+        fun get(id: String): ByteArray? {
+            items.removeAll { expired(it) }
+            return items.firstOrNull { it.id == id }?.data
+        }
+
+        private fun expired(i: Item) = System.nanoTime() - i.at > TimeUnit.SECONDS.toNanos(BLOB_CACHE_AGE_S)
+    }
+
     private enum class Accepted { NEW, IGNORED, DELETED }
 
-    private fun accept(v: JSONObject, apply: Boolean): Accepted {
+    private fun accept(v: JSONObject, apply: Boolean, peer: String): Accepted {
         val id = v.optString("id")
         val payload = v.optString("payload")
         val createdAt = v.optString("createdAt")
         if (id.isEmpty() || id.length > MAX_ID || payload.isEmpty() || payload.length > MAX_MESSAGE || !plausible(createdAt)) return Accepted.IGNORED
         if (isDeleted(id)) return Accepted.DELETED
         if (!remember(Clip(id, payload, createdAt))) return Accepted.IGNORED
-        onClip(id, payload, apply)
+        onClip(id, payload, apply, peer)
         return Accepted.NEW
     }
 
@@ -281,6 +421,14 @@ class LanClient(
         private const val MAX_AGE_S = 24 * 3600L
         private const val MAX_SKEW_S = 300L
         private const val FRESH_S = 60L
+        private const val BLOB_FRAME_BYTES = 192 * 1024
+        private const val BLOB_CACHE_BYTES = 120L * 1024 * 1024
+        private const val BLOB_CACHE_AGE_S = 3600L
+        private const val MAX_UPLOADS_PER_PEER = 4
+        private const val BLOB_HEAD_WAIT_S = 10L
+        private const val BLOB_STALL_S = 20L
+
+        private fun validBlobId(id: String) = id.length == 36 && id.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == '-' }
 
         /** Deleted clip ids, for the whole run of the app: turning the feature off and on must not forget a deletion. */
         private val DELETED = LinkedHashSet<String>()

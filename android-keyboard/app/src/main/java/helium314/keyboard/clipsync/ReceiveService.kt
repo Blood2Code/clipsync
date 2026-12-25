@@ -82,11 +82,12 @@ class ReceiveService : Service() {
         val rec = receiver ?: return
         val client = LanClient(
             groupKey = key,
-            onClip = { id, payload, apply -> if (store.token() == token) rec.deliverFromLan(id, payload, apply) },
+            onClip = { id, payload, apply, peer -> if (store.token() == token) rec.deliverFromLan(id, payload, apply, peer) },
             onPeers = { n -> main.post { if (store.token() == token) update(if (n > 0) getString(R.string.clipsync_lan_direct) else lastText.ifEmpty { getString(R.string.clipsync_recv_connected) }) } },
         )
         lan = client
         LanHub.client = client
+        rec.lanFetch = { peer, blobId, max -> client.fetchBlob(peer, blobId, max) }
         lanDiscovery = LanDiscovery(this, key) { host, port -> client.connect(host, port) }.also { it.start() }
     }
 
@@ -94,6 +95,7 @@ class ReceiveService : Service() {
         lanDiscovery?.stop()
         lanDiscovery = null
         if (LanHub.client === lan) LanHub.client = null
+        receiver?.lanFetch = null
         lan?.stop()
         lan = null
     }

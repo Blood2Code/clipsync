@@ -23,7 +23,9 @@ class FileNamesTest {
         val back = Blob.parseFileMeta(Blob.encodeFileMeta(m))!!
         assertEquals("a.pdf", back.name)
         assertNull(Blob.parseFileMeta("hello"))
-        assertNull(Blob.parseFileMeta(Blob.encodeFileMeta(Blob.FileMeta(m.blob, "a", "x", 26L * 1024 * 1024))))
+        assertNull(Blob.parseFileMeta(Blob.encodeFileMeta(Blob.FileMeta(m.blob, "a", "x", 51L * 1024 * 1024))))
+        // between the server limit and the network limit it is a valid announcement (only a device on the same network can serve it)
+        org.junit.Assert.assertNotNull(Blob.parseFileMeta(Blob.encodeFileMeta(Blob.FileMeta(m.blob, "a", "x", 40L * 1024 * 1024))))
         assertNull(Blob.parseFileMeta(Blob.encodeFileMeta(Blob.FileMeta("../x", "a", "x", 1))))
     }
 }

@@ -108,7 +108,10 @@ object Blob {
     // ---- files: same blob, announced by "clipsync:file:v1:{json}" ----
 
     const val FILE_PREFIX = "clipsync:file:v1:"
+    /** What the server stores. */
     const val MAX_FILE_BYTES = 25L * 1024 * 1024
+    /** What an announcement may claim: files between the two limits travel only directly between devices on one network. */
+    const val MAX_LAN_FILE_BYTES = 50L * 1024 * 1024
 
     /** [name] is untrusted: always pass it through [FileNames.safe] before using it as a file name. */
     class FileMeta(val blob: String, val name: String, val mime: String, val size: Long)
@@ -124,7 +127,7 @@ object Blob {
             val name = j.getString("name")
             val mime = j.getString("mime")
             val size = j.getLong("size")
-            if (!Regex("[0-9a-fA-F-]{36}").matches(blob) || name.length > 1000 || mime.length > 200 || size !in 0..MAX_FILE_BYTES) return null
+            if (!Regex("[0-9a-fA-F-]{36}").matches(blob) || name.length > 1000 || mime.length > 200 || size !in 0..MAX_LAN_FILE_BYTES) return null
             FileMeta(blob, name, mime, size)
         } catch (e: Exception) {
             null

@@ -16,3 +16,4 @@ echo "agent node on port $port"
 cd "$root/android-keyboard"
 CLIPSYNC_LAN_NODE_PORT="$port" gradle --offline :clipsync-core:testDebugUnitTest --tests '*LanInteropTest' --rerun-tasks -q
 grep -q 'GOT android-1 apply=true hello from the phone client' "$log" && echo "OK: the agent received the phone's clip" || { echo "FAIL: the agent did not get the clip"; cat "$log"; exit 1; }
+grep -q 'FETCHED 33333333-3333-3333-3333-333333333333 41943040 ok=true' "$log" && echo "OK: the agent fetched the phone's 40 MB blob intact" || { echo "FAIL: the agent did not fetch the blob"; cat "$log"; exit 1; }
