@@ -46,6 +46,8 @@ object Sender {
         // "Directly on this network" means nothing goes to the server: only the devices on this network get it
         // (and the ones that connect within the hour, from the catch-up list)
         if (lanOnly(store)) {
+            // fail closed: with this mode on, nothing goes to the server, even when direct sync is not running
+            if (LanHub.client == null) return SendOutcome.Rejected(NOT_RUNNING)
             LanHub.broadcast(id, entry.getString("payload"), entry.getString("createdAt"))
             return SendOutcome.Queued
         }
@@ -86,6 +88,7 @@ object Sender {
         val meta = Blob.ImageMeta(blobId, prepared.mime, prepared.w, prepared.h, prepared.bytes.size.toLong(), prepared.thumb, "image/jpeg")
         val sealed = Blob.seal(key, blobId, prepared.bytes)
         val onlyHere = lanOnly(store)
+        if (onlyHere && LanHub.client == null) return SendOutcome.Rejected(NOT_RUNNING)
         if (!onlyHere) store.blobFile(id).writeBytes(sealed)
         val entry = JSONObject()
             .put("id", id)
@@ -120,6 +123,7 @@ object Sender {
         } catch (e: Exception) {
             return SendOutcome.Rejected((e as? Images.ImageException)?.message ?: "Could not read the file")
         }
+        if (lanOnly(store) && LanHub.client == null) return SendOutcome.Rejected(NOT_RUNNING)
         // over 25 MB only a device on this network can take it (the server cannot): up to 50 MB while one is connected
         val onNetwork = LanHub.peerCount() > 0
         val bytes = try {
@@ -156,7 +160,9 @@ object Sender {
     }
 
     /** "Sync directly on this network" is on and running: nothing is queued for the server. */
-    private fun lanOnly(store: Store) = store.lanSync && LanHub.client != null
+    private fun lanOnly(store: Store) = store.lanSync
+
+    private const val NOT_RUNNING = "Direct sync on this network is on but not running, so nothing was sent. Turn on \"Receive from other devices\", or turn direct sync off to use the server."
 
     private fun schedule(ctx: Context, id: String) {
         val request = OneTimeWorkRequestBuilder<SendWorker>()

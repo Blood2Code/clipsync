@@ -210,7 +210,7 @@ async fn upload_and_announce(
     let id = uuid::Uuid::new_v4().to_string();
     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let too_big_for_server = blob.len() > crate::lan::sealed_len(crate::blob::MAX_FILE_BYTES);
-    let lan_only = p.lan_only && p.lan.is_some();
+    let lan_only = p.lan_only;
     let label = crate::blob::parse_image_meta(announcement)
         .map(|m| format!("🖼 Image {}×{}", m.w, m.h))
         .or_else(|| crate::blob::parse_file_meta(announcement).map(|m| format!("📎 {}", crate::blob::safe_name(&m.name))))
@@ -224,6 +224,9 @@ async fn upload_and_announce(
     }
     let _ = tx.send(Event::Sent(crate::sync::ClipItem { id: id.clone(), text: label, created_at: created.clone() }));
     if lan_only {
+        if p.lan.is_none() {
+            let _ = tx.send(Event::Notice(not_sent_notice()));
+        }
         return Sent::Ok;
     }
     if too_big_for_server {
@@ -316,10 +319,18 @@ async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &
         lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
     }
     let _ = tx.send(Event::Sent(crate::sync::ClipItem { id: id.clone(), text: text.to_string(), created_at: created.clone() }));
-    if p.lan_only && p.lan.is_some() {
+    if p.lan_only {
+        // fail closed: with this mode on, a clip never reaches the server, even when direct sync failed to start
+        if p.lan.is_none() {
+            let _ = tx.send(Event::Notice(not_sent_notice()));
+        }
         return Sent::Ok;
     }
     post_to_server(p, &id, &payload, &created, tx, stop).await
+}
+
+fn not_sent_notice() -> String {
+    "Direct sync on this network is on but not running, so nothing was sent. Turn it off in Settings to use the server.".into()
 }
 
 async fn post_to_server(p: &Params, id: &str, payload: &str, created: &str, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {

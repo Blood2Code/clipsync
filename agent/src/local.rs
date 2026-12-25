@@ -1,9 +1,12 @@
-//! A page on this computer only, to see what is being synced on the network: `http://127.0.0.1:<port>/<secret>/`.
+//! A page on this computer only, to see what is being synced on the network: `http://127.0.0.1:<port>/`.
 //!
 //! Used with "sync directly on this network", where nothing goes to the server and so nothing shows on the web page.
 //! - Listens on the loopback address only, so no other device can reach it.
-//! - The address contains a random secret: another web page cannot read the clips by guessing `localhost` URLs
-//!   (a browser lets any site make requests to 127.0.0.1), and the `Host` header must be ours, which stops DNS rebinding.
+//! - Opening the page goes through a one-time code (valid 60 s) that the app puts in the address it opens; the first
+//!   request swaps it for a session cookie (`HttpOnly; SameSite=Strict`) and redirects. So the address that other local
+//!   users could see in the process list is useless a minute later, nothing long-lived is written to disk, and another web
+//!   page cannot read the clips (a browser lets any site make requests to 127.0.0.1, but without the cookie it gets 404).
+//!   The `Host` header must be ours, which stops DNS rebinding.
 //! - Read-only, no CORS headers, nothing is stored on disk: the list lives in memory until the app quits.
 //! - The page puts clip text into the document with `textContent`, never as HTML.
 
@@ -66,25 +69,55 @@ impl Store {
     }
 }
 
-/// A fresh secret for the address: 128 random bits as hex.
-pub fn new_token() -> String {
+fn random_hex(n: usize) -> String {
     use rand::RngExt;
-    let mut b = [0u8; 16];
+    let mut b = vec![0u8; n];
     rand::rng().fill(&mut b[..]);
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn token_ok(token: &str) -> bool {
-    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())
+const NONCE_LIFE: Duration = Duration::from_secs(60);
+
+/// Who may read the page: holders of the session cookie, which a one-time code from [`Access::open_url`] hands out.
+pub struct Access {
+    session: String,
+    nonces: Mutex<Vec<(String, std::time::Instant)>>,
 }
 
-pub fn url(port: u16, token: &str) -> String {
-    format!("http://127.0.0.1:{port}/{token}/")
+impl Access {
+    pub fn new() -> Arc<Access> {
+        Arc::new(Access { session: random_hex(16), nonces: Mutex::new(Vec::new()) })
+    }
+
+    /// An address that works once, within a minute.
+    pub fn open_url(&self, port: u16) -> String {
+        let nonce = random_hex(16);
+        let mut n = self.nonces.lock().unwrap();
+        n.retain(|(_, t)| t.elapsed() < NONCE_LIFE);
+        n.truncate(8);
+        n.push((nonce.clone(), std::time::Instant::now()));
+        format!("http://127.0.0.1:{port}/open/{nonce}")
+    }
+
+    fn redeem(&self, nonce: &str) -> bool {
+        let mut n = self.nonces.lock().unwrap();
+        n.retain(|(_, t)| t.elapsed() < NONCE_LIFE);
+        match n.iter().position(|(x, _)| x == nonce) {
+            Some(i) => {
+                n.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn cookie_ok(&self, header: Option<&str>) -> bool {
+        header.is_some_and(|h| h.split(';').any(|c| c.trim() == format!("cs={}", self.session)))
+    }
 }
 
 /// Starts serving on 127.0.0.1 (the preferred port if it is free, else any) until `stop`. Returns the port.
-pub async fn serve(store: Store, token: String, stop: watch::Receiver<bool>) -> std::io::Result<u16> {
-    assert!(token_ok(&token), "the secret must be 32 hex characters");
+pub async fn serve(store: Store, access: Arc<Access>, stop: watch::Receiver<bool>) -> std::io::Result<u16> {
     let listener = match TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).await {
         Ok(l) => l,
         Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
@@ -99,9 +132,9 @@ pub async fn serve(store: Store, token: String, stop: watch::Receiver<bool>) -> 
                 r = listener.accept() => {
                     let Ok((stream, _)) = r else { continue };
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
-                    let (store, token) = (store.clone(), token.clone());
+                    let (store, access) = (store.clone(), access.clone());
                     tokio::spawn(async move {
-                        let _ = tokio::time::timeout(Duration::from_secs(5), handle(stream, &store, &token, port)).await;
+                        let _ = tokio::time::timeout(Duration::from_secs(5), handle(stream, &store, &access, port)).await;
                         drop(permit);
                     });
                 }
@@ -111,7 +144,23 @@ pub async fn serve(store: Store, token: String, stop: watch::Receiver<bool>) -> 
     Ok(port)
 }
 
-async fn handle(mut s: TcpStream, store: &Store, token: &str, port: u16) -> std::io::Result<()> {
+struct Reply {
+    status: &'static str,
+    ctype: &'static str,
+    body: String,
+    extra: String,
+}
+
+impl Reply {
+    fn not_found() -> Reply {
+        Reply { status: "404 Not Found", ctype: "text/plain; charset=utf-8", body: String::new(), extra: String::new() }
+    }
+    fn ok(ctype: &'static str, body: String) -> Reply {
+        Reply { status: "200 OK", ctype, body, extra: String::new() }
+    }
+}
+
+async fn handle(mut s: TcpStream, store: &Store, access: &Access, port: u16) -> std::io::Result<()> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -121,35 +170,53 @@ async fn handle(mut s: TcpStream, store: &Store, token: &str, port: u16) -> std:
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    let (status, ctype, body) = route(&buf, store, token, port);
+    let r = route(&buf, store, access, port);
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'\r\nConnection: close\r\n\r\n",
+        r.status,
+        r.ctype,
+        r.body.len(),
+        r.extra
     );
     s.write_all(head.as_bytes()).await?;
-    s.write_all(body.as_bytes()).await?;
+    s.write_all(r.body.as_bytes()).await?;
     s.shutdown().await
 }
 
-/// (status, content type, body) for one raw request.
-fn route(raw: &[u8], store: &Store, token: &str, port: u16) -> (&'static str, &'static str, String) {
-    const NOT_FOUND: (&str, &str, String) = ("404 Not Found", "text/plain; charset=utf-8", String::new());
-    let Ok(text) = std::str::from_utf8(raw) else { return NOT_FOUND };
+fn route(raw: &[u8], store: &Store, access: &Access, port: u16) -> Reply {
+    let Ok(text) = std::str::from_utf8(raw) else { return Reply::not_found() };
     let mut lines = text.split("\r\n");
     let mut first = lines.next().unwrap_or("").split(' ');
     let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
-    let host = lines.filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_ascii_lowercase());
+    let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+    let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
     // only our own address: a page on another site that points its name at 127.0.0.1 is refused
-    let host_ok = host.as_deref().is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"));
+    let host_ok = header("host").is_some_and(|h| {
+        let h = h.to_ascii_lowercase();
+        h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}")
+    });
     if method != "GET" || !host_ok {
-        return NOT_FOUND;
+        return Reply::not_found();
     }
     let path = target.split('?').next().unwrap_or("");
-    let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix(token)) else { return NOT_FOUND };
-    match rest {
-        "/" => ("200 OK", "text/html; charset=utf-8", PAGE.to_string()),
-        "/api/clips" => ("200 OK", "application/json", store.json()),
-        _ => NOT_FOUND,
+    if let Some(nonce) = path.strip_prefix("/open/") {
+        if !access.redeem(nonce) {
+            return Reply::not_found();
+        }
+        return Reply {
+            status: "302 Found",
+            ctype: "text/plain; charset=utf-8",
+            body: String::new(),
+            extra: format!("Location: /\r\nSet-Cookie: cs={}; HttpOnly; SameSite=Strict; Path=/\r\n", access.session),
+        };
+    }
+    if !access.cookie_ok(header("cookie")) {
+        return Reply::not_found();
+    }
+    match path {
+        "/" => Reply::ok("text/html; charset=utf-8", PAGE.to_string()),
+        "/api/clips" => Reply::ok("application/json", store.json()),
+        _ => Reply::not_found(),
     }
 }
 
@@ -186,7 +253,7 @@ function render(clips){
     box.append(meta,pre);list.append(box);
   }
 }
-async function tick(){try{const r=await fetch('api/clips',{cache:'no-store'});if(r.ok)render((await r.json()).clips)}catch(e){}}
+async function tick(){try{const r=await fetch('/api/clips',{cache:'no-store'});if(r.ok)render((await r.json()).clips)}catch(e){}}
 tick();setInterval(tick,2000);
 </script></body></html>"#;
 
@@ -194,28 +261,56 @@ tick();setInterval(tick,2000);
 mod tests {
     use super::*;
 
-    fn req(path: &str, host: &str) -> Vec<u8> {
-        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes()
+    fn req(path: &str, host: &str, cookie: Option<&str>) -> Vec<u8> {
+        let c = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{c}\r\n").into_bytes()
+    }
+
+    fn nonce_of(url: &str) -> String {
+        url.rsplit('/').next().unwrap().to_string()
     }
 
     #[test]
-    fn only_the_secret_address_on_our_own_host_answers() {
+    fn a_one_time_code_becomes_a_session_cookie_and_nothing_else_reads_the_clips() {
         let store = Store::default();
         store.push(Entry { id: "1".into(), text: "<script>alert(1)</script> hello".into(), created_at: "2026-01-01T00:00:00Z".into(), incoming: true });
-        let t = "0123456789abcdef0123456789abcdef";
-        let ok = route(&req(&format!("/{t}/"), "127.0.0.1:5000"), &store, t, 5000);
-        assert_eq!(ok.0, "200 OK");
-        assert!(ok.2.contains("textContent"));
-        assert!(route(&req(&format!("/{t}/"), "localhost:5000"), &store, t, 5000).0 == "200 OK");
-        let api = route(&req(&format!("/{t}/api/clips"), "127.0.0.1:5000"), &store, t, 5000);
-        assert!(api.2.contains("<script>alert(1)</script> hello"), "clip text is data in JSON, never markup in the page");
-        assert!(!ok.2.contains("alert(1)"));
-        for (path, host) in [("/", "127.0.0.1:5000"), ("/wrong/", "127.0.0.1:5000"), ("/0123456789abcdef0123456789abcdee/", "127.0.0.1:5000"), ("/api/clips", "127.0.0.1:5000"),
-            (&format!("/{t}/"), "evil.example:5000"), (&format!("/{t}/"), "127.0.0.1:6000"), (&format!("/{t}/"), "")] {
-            assert_eq!(route(&req(path, host), &store, t, 5000).0, "404 Not Found", "{path} {host}");
+        let access = Access::new();
+        let host = "127.0.0.1:5000";
+        // no cookie, no page
+        assert_eq!(route(&req("/", host, None), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/api/clips", host, None), &store, &access, 5000).status, "404 Not Found");
+        // the code works once
+        let nonce = nonce_of(&access.open_url(5000));
+        let r = route(&req(&format!("/open/{nonce}"), host, None), &store, &access, 5000);
+        assert_eq!(r.status, "302 Found");
+        assert!(r.extra.contains("HttpOnly") && r.extra.contains("SameSite=Strict") && r.extra.contains("Location: /"));
+        assert_eq!(route(&req(&format!("/open/{nonce}"), host, None), &store, &access, 5000).status, "404 Not Found", "used up");
+        assert_eq!(route(&req("/open/00000000000000000000000000000000", host, None), &store, &access, 5000).status, "404 Not Found");
+        // with the cookie
+        let cookie = format!("other=1; cs={}", access.session);
+        let page = route(&req("/", host, Some(&cookie)), &store, &access, 5000);
+        assert_eq!(page.status, "200 OK");
+        assert!(page.body.contains("textContent") && !page.body.contains("alert(1)"));
+        let api = route(&req("/api/clips", "localhost:5000", Some(&cookie)), &store, &access, 5000);
+        assert!(api.body.contains("<script>alert(1)</script> hello"), "clip text is data in JSON, never markup in the page");
+        // wrong cookie, wrong host, wrong method, junk
+        assert_eq!(route(&req("/", host, Some("cs=nope")), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/", "evil.example:5000", Some(&cookie)), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/", "127.0.0.1:6000", Some(&cookie)), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(format!("POST /api/clips HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n").as_bytes(), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&[0xff, 0xfe], &store, &access, 5000).status, "404 Not Found");
+    }
+
+    #[test]
+    fn codes_expire_and_only_a_few_are_kept() {
+        let a = Access::new();
+        let first = nonce_of(&a.open_url(1));
+        for _ in 0..20 {
+            a.open_url(1);
         }
-        assert_eq!(route(format!("POST /{t}/ HTTP/1.1\r\nHost: 127.0.0.1:5000\r\n\r\n").as_bytes(), &store, t, 5000).0, "404 Not Found");
-        assert_eq!(route(&[0xff, 0xfe], &store, t, 5000).0, "404 Not Found");
+        assert!(a.nonces.lock().unwrap().len() <= 9);
+        a.nonces.lock().unwrap().iter_mut().for_each(|(_, t)| *t = std::time::Instant::now() - Duration::from_secs(61));
+        assert!(!a.redeem(&first), "a code older than a minute is refused");
     }
 
     #[test]
@@ -233,22 +328,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serves_over_a_real_socket_and_stops() {
+    async fn works_over_a_real_socket_with_the_cookie_flow() {
         let store = Store::default();
         store.push(Entry { id: "a".into(), text: "salom".into(), created_at: "2026-01-01T00:00:00Z".into(), incoming: false });
-        let token = new_token();
+        let access = Access::new();
         let (stop_tx, stop_rx) = watch::channel(false);
-        let port = serve(store, token.clone(), stop_rx).await.unwrap();
-        async fn get(port: u16, path: &str, host: &str) -> String {
+        let port = serve(store, access.clone(), stop_rx).await.unwrap();
+        async fn get(port: u16, path: &str, extra: &str) -> String {
             let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).await.unwrap();
+            s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}\r\n").as_bytes()).await.unwrap();
             let mut out = String::new();
             s.read_to_string(&mut out).await.unwrap();
             out
         }
-        let r = get(port, &format!("/{token}/api/clips"), &format!("127.0.0.1:{port}")).await;
+        assert!(get(port, "/api/clips", "").await.starts_with("HTTP/1.1 404"));
+        let url = access.open_url(port);
+        let r = get(port, url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap(), "").await;
+        assert!(r.starts_with("HTTP/1.1 302") && r.contains("Set-Cookie: cs="), "{r}");
+        let cookie = r.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap().to_string();
+        let r = get(port, "/api/clips", &format!("Cookie: {cookie}\r\n")).await;
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("salom") && r.contains("no-store") && !r.to_lowercase().contains("access-control"), "{r}");
-        assert!(get(port, &format!("/{token}/api/clips"), "evil.example").await.starts_with("HTTP/1.1 404"));
         let _ = stop_tx.send(true);
     }
 }

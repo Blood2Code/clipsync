@@ -127,3 +127,36 @@ async fn lan_only_never_touches_the_server_and_reports_what_was_sent() {
     assert_eq!(contacted.load(Ordering::SeqCst), 0, "the server was never contacted");
     let _ = stop_tx.send(true);
 }
+
+/// Fail closed: if direct sync is switched on but did not start, a copy is not sent to the server instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_only_without_a_running_network_node_sends_nothing_anywhere() {
+    let fake_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", fake_server.local_addr().unwrap());
+    let contacted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = contacted.clone();
+    tokio::spawn(async move {
+        loop {
+            if fake_server.accept().await.is_ok() {
+                c.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let key = clipsync_agent::crypto::generate_key();
+    let (stop_tx, stop_rx) = tokio_watch::channel(false);
+    let board = Arc::new(FakeBoard { count: AtomicI64::new(1), text: Mutex::new(String::new()) });
+    let (wtx, mut wrx) = mpsc::unbounded_channel::<Event>();
+    let params = watch::Params { server_url, token: "tok".into(), key, max_clip_bytes: 1_000_000, lan: None, lan_only: true };
+    tokio::spawn(watch::run(board.clone(), params, wtx, stop_rx));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    *board.text.lock().unwrap() = "private".into();
+    board.count.store(2, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(contacted.load(Ordering::SeqCst), 0, "nothing went to the server");
+    let mut told = false;
+    while let Ok(e) = wrx.try_recv() {
+        told |= matches!(e, Event::Notice(n) if n.contains("not running"));
+    }
+    assert!(told, "the user is told why nothing was sent");
+    let _ = stop_tx.send(true);
+}

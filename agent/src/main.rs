@@ -121,6 +121,7 @@ struct App {
     /// clips shown on the page on this computer (only while syncing directly on the network)
     local_clips: local::Store,
     local_port: Option<u16>,
+    local_access: Arc<local::Access>,
     tray: Option<TrayIcon>,
     qr_dir: Option<PathBuf>,
     /// started by a clipsync:// link: do not also open the password form
@@ -170,11 +171,9 @@ impl App {
                     });
                     let l = Arc::new(l);
                     self.lan = Some(l.clone());
-                    if self.cfg.local_token.is_empty() {
-                        self.cfg.local_token = local::new_token();
-                        self.save_cfg();
-                    }
-                    self.local_port = self.rt.block_on(local::serve(self.local_clips.clone(), self.cfg.local_token.clone(), stop_rx.clone())).ok();
+                    // a new session secret every time the page server starts; nothing about it is written to disk
+                    self.local_access = local::Access::new();
+                    self.local_port = self.rt.block_on(local::serve(self.local_clips.clone(), self.local_access.clone(), stop_rx.clone())).ok();
                     self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, l, stop_rx.clone()));
                 }
                 Err(e) => notify(&format!("Could not start syncing on this network: {e}")),
@@ -199,7 +198,7 @@ impl App {
             max_clip_bytes: self.cfg.max_clip_bytes,
             lan: self.lan.clone(),
             // directly on the network means just that: nothing goes through the server
-            lan_only: self.cfg.lan_sync && self.lan.is_some(),
+            lan_only: self.cfg.lan_sync,
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -442,7 +441,7 @@ impl App {
             }
             "localpage" => {
                 if let Some(port) = self.local_port {
-                    open(&local::url(port, &self.cfg.local_token));
+                    open(&self.local_access.open_url(port));
                 }
             }
             "web" => open(&self.cfg.server_url),
@@ -676,6 +675,7 @@ fn main() {
         history: VecDeque::new(),
         local_clips: local::Store::default(),
         local_port: None,
+        local_access: local::Access::new(),
         shared: sync::new_shared(),
         stop: None,
         watch_stop: None,
