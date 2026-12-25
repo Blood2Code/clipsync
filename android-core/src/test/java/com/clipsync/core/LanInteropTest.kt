@@ -85,7 +85,7 @@ class LanInteropTest {
             val other = "33333333-3333-3333-3333-333333333333"
             client.offerBlob(other, Blob.seal(key, other, pattern(40 * 1024 * 1024)))
             client.broadcast("android-2", Crypto.encrypt(key, "fetch-me:$other"), java.time.Instant.now().toString())
-            Thread.sleep(8000)
+            Thread.sleep(30_000) // the debug build of the agent needs a while for 40 MB (and its node serves one thing at a time)
             assertEquals("still connected after serving", 1, client.peerCount())
         } finally {
             client.stop()

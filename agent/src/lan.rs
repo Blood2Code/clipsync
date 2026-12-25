@@ -356,9 +356,16 @@ impl Lan {
         };
         let mut out = Vec::with_capacity(size);
         let mut next = 0u64;
+        // the whole transfer has a deadline too (a slow trickle of tiny chunks must not hold the caller): 30 s plus
+        // the time a 256 KiB/s link would need
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30 + size as u64 / (256 * 1024));
         while out.len() < size {
-            match tokio::time::timeout(BLOB_STALL, rx.recv()).await {
-                Ok(Some(BlobMsg::Data { i, bytes })) if i == next && !bytes.is_empty() && out.len() + bytes.len() <= size => {
+            let wait = BLOB_STALL.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            match tokio::time::timeout(wait, rx.recv()).await {
+                // every chunk but the last is exactly BLOB_FRAME_BYTES
+                Ok(Some(BlobMsg::Data { i, bytes }))
+                    if i == next && (bytes.len() == BLOB_FRAME_BYTES || (!bytes.is_empty() && out.len() + bytes.len() == size)) && out.len() + bytes.len() <= size =>
+                {
                     out.extend_from_slice(&bytes);
                     next += 1;
                 }

@@ -102,8 +102,10 @@ class LanClient(
         try {
             conn.send(JSONObject().put("type", "blob_get").put("id", blobId).toString())
             // chunks of an earlier, abandoned answer to the same id may still be on their way: skip them
-            var first = fetch.queue.poll(BLOB_HEAD_WAIT_S, TimeUnit.SECONDS)
-            while (first is BlobMsg.Data) first = fetch.queue.poll(BLOB_HEAD_WAIT_S, TimeUnit.SECONDS)
+            val headDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(BLOB_HEAD_WAIT_S)
+            fun left(deadline: Long) = maxOf(0L, deadline - System.nanoTime())
+            var first = fetch.queue.poll(left(headDeadline), TimeUnit.NANOSECONDS)
+            while (first is BlobMsg.Data) first = fetch.queue.poll(left(headDeadline), TimeUnit.NANOSECONDS)
             val size = when (first) {
                 is BlobMsg.Head -> if (first.size in 36..maxSealed) first.size.toInt() else throw java.io.IOException("the file is larger than allowed")
                 is BlobMsg.Missing -> throw java.io.IOException("that device no longer has it")
@@ -111,9 +113,14 @@ class LanClient(
             }
             val out = java.io.ByteArrayOutputStream(size)
             var next = 0L
+            // the whole transfer has a deadline too (a slow trickle of tiny chunks must not hold this thread):
+            // 30 s plus the time a 256 KiB/s link would need
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30L + size / (256 * 1024))
             while (out.size() < size) {
-                val m = fetch.queue.poll(BLOB_STALL_S, TimeUnit.SECONDS)
-                if (m is BlobMsg.Data && m.index == next && m.bytes.isNotEmpty() && out.size() + m.bytes.size <= size) {
+                val m = fetch.queue.poll(minOf(left(deadline), TimeUnit.SECONDS.toNanos(BLOB_STALL_S)), TimeUnit.NANOSECONDS)
+                // every chunk but the last is exactly BLOB_FRAME_BYTES
+                if (m is BlobMsg.Data && m.index == next && out.size() + m.bytes.size <= size &&
+                    (m.bytes.size == BLOB_FRAME_BYTES || (m.bytes.isNotEmpty() && out.size() + m.bytes.size == size))) {
                     out.write(m.bytes)
                     next++
                 } else if (m is BlobMsg.Missing) throw java.io.IOException("that device no longer has it")
