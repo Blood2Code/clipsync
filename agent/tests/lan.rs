@@ -55,7 +55,7 @@ async fn a_copy_reaches_the_other_device_while_the_server_is_unreachable() {
 
     let board = Arc::new(FakeBoard { count: AtomicI64::new(1), text: Mutex::new(String::new()) });
     let (wtx, _wrx) = mpsc::unbounded_channel::<Event>();
-    let params_a = watch::Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, max_clip_bytes: 1_000_000, lan: Some(a.clone()) };
+    let params_a = watch::Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, max_clip_bytes: 1_000_000, lan: Some(a.clone()), lan_only: false };
     tokio::spawn(watch::run(board.clone(), params_a, wtx, stop_rx));
     tokio::time::sleep(Duration::from_millis(600)).await;
 
@@ -72,5 +72,58 @@ async fn a_copy_reaches_the_other_device_while_the_server_is_unreachable() {
     while let Ok(e) = ev_rx.try_recv() {
         assert!(!matches!(e, Event::Notice(_)), "no error notices: {e:?}");
     }
+    let _ = stop_tx.send(true);
+}
+
+/// "Directly on this network" means the server is never contacted: a listener that stands in for it sees no connection,
+/// the clip still arrives, and the sender reports it for the page on this computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_only_never_touches_the_server_and_reports_what_was_sent() {
+    let fake_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", fake_server.local_addr().unwrap());
+    let contacted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = contacted.clone();
+    tokio::spawn(async move {
+        loop {
+            if fake_server.accept().await.is_ok() {
+                c.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let key = clipsync_agent::crypto::generate_key();
+    let (lan_tx_b, lan_rx_b) = mpsc::unbounded_channel::<LanClip>();
+    let b = Arc::new(Lan::start(Config { group_key: key, device_id: "bbbb".into() }, lan_tx_b, false).await.unwrap());
+    let sink = Arc::new(Recorder::default());
+    let (ev_tx, _ev_rx) = mpsc::unbounded_channel::<Event>();
+    let (stop_tx, stop_rx) = tokio_watch::channel(false);
+    let params_b = Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
+    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, b.clone(), stop_rx.clone()));
+
+    let (lan_tx_a, _unused) = mpsc::unbounded_channel::<LanClip>();
+    let a = Arc::new(Lan::start(Config { group_key: key, device_id: "aaaa".into() }, lan_tx_a, false).await.unwrap());
+    a.connect(SocketAddr::from(([127, 0, 0, 1], b.port))).await.unwrap();
+    let board = Arc::new(FakeBoard { count: AtomicI64::new(1), text: Mutex::new(String::new()) });
+    let (wtx, mut wrx) = mpsc::unbounded_channel::<Event>();
+    let params_a = watch::Params { server_url: server_url.clone(), token: "tok".into(), key, max_clip_bytes: 1_000_000, lan: Some(a.clone()), lan_only: true };
+    tokio::spawn(watch::run(board.clone(), params_a, wtx, stop_rx));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    *board.text.lock().unwrap() = "only on the Wi-Fi".into();
+    board.count.store(2, Ordering::SeqCst);
+    for _ in 0..50 {
+        if !sink.0.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(sink.0.lock().unwrap().as_slice(), ["only on the Wi-Fi"]);
+    let mut sent = None;
+    while let Ok(e) = wrx.try_recv() {
+        if let Event::Sent(item) = e {
+            sent = Some(item.text);
+        }
+    }
+    assert_eq!(sent.as_deref(), Some("only on the Wi-Fi"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(contacted.load(Ordering::SeqCst), 0, "the server was never contacted");
     let _ = stop_tx.send(true);
 }

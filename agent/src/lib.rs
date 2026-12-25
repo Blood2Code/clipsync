@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod deeplink;
 pub mod image;
 pub mod lan;
+pub mod local;
 pub mod pairing;
 pub mod platform;
 pub mod pasteboard;

@@ -22,6 +22,8 @@ pub struct Config {
     /// Sync directly with your other devices on the same network, without the server on the path.
     /// Off until the user enables it: it opens a listening port while the app runs.
     pub lan_sync: bool,
+    /// Secret part of the address of the page on this computer (see `local.rs`); created on first use.
+    pub local_token: String,
 }
 
 impl Default for Config {
@@ -36,6 +38,7 @@ impl Default for Config {
             send_mac_clipboard: false,
             share_asked: false,
             lan_sync: false,
+            local_token: String::new(),
         }
     }
 }

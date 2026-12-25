@@ -6,6 +6,7 @@ use clipsync_agent::config::{self, Config};
 use clipsync_agent::auth;
 use clipsync_agent::crypto::Key;
 use clipsync_agent::lan::{self, Lan};
+use clipsync_agent::local;
 use clipsync_agent::pairing;
 use clipsync_agent::pasteboard::Pasteboard;
 use clipsync_agent::platform::{self, notify, open, prompt, set_autostart};
@@ -117,6 +118,9 @@ struct App {
     stop: Option<watch::Sender<bool>>,
     watch_stop: Option<watch::Sender<bool>>,
     lan: Option<Arc<Lan>>,
+    /// clips shown on the page on this computer (only while syncing directly on the network)
+    local_clips: local::Store,
+    local_port: Option<u16>,
     tray: Option<TrayIcon>,
     qr_dir: Option<PathBuf>,
     /// started by a clipsync:// link: do not also open the password form
@@ -166,6 +170,11 @@ impl App {
                     });
                     let l = Arc::new(l);
                     self.lan = Some(l.clone());
+                    if self.cfg.local_token.is_empty() {
+                        self.cfg.local_token = local::new_token();
+                        self.save_cfg();
+                    }
+                    self.local_port = self.rt.block_on(local::serve(self.local_clips.clone(), self.cfg.local_token.clone(), stop_rx.clone())).ok();
                     self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, l, stop_rx.clone()));
                 }
                 Err(e) => notify(&format!("Could not start syncing on this network: {e}")),
@@ -189,6 +198,8 @@ impl App {
             key: self.key.unwrap(),
             max_clip_bytes: self.cfg.max_clip_bytes,
             lan: self.lan.clone(),
+            // directly on the network means just that: nothing goes through the server
+            lan_only: self.cfg.lan_sync && self.lan.is_some(),
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -215,6 +226,7 @@ impl App {
         if let Some(l) = self.lan.take() {
             l.stop();
         }
+        self.local_port = None;
         if let Some(s) = self.stop.take() {
             let _ = s.send(true);
         }
@@ -260,6 +272,9 @@ impl App {
             let _ = menu.append(&CheckMenuItem::with_id("sendmac", "Share this computer's clipboard", true, self.cfg.send_mac_clipboard, None));
             let _ = menu.append(&CheckMenuItem::with_id("pause", "Pause syncing", true, self.cfg.paused, None));
             let _ = menu.append(&PredefinedMenuItem::separator());
+            if self.local_port.is_some() {
+                let _ = menu.append(&item("localpage", "Open local page (this computer only)", true));
+            }
             let _ = menu.append(&item("web", "Open web", true));
             let _ = menu.append(&item("qr", "Pair phone (show QR)…", true));
         } else {
@@ -273,7 +288,7 @@ impl App {
         let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
         let _ = settings.append(&item("files", &format!("Received files: {}", platform::downloads_dir().display()), true));
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
-        let _ = settings.append(&CheckMenuItem::with_id("lan", "Sync directly on this network (opens a port)", true, self.cfg.lan_sync, None));
+        let _ = settings.append(&CheckMenuItem::with_id("lan", "Sync directly on this network only (opens a port, nothing goes to the server)", true, self.cfg.lan_sync, None));
         if self.signed_in() {
             let _ = settings.append(&PredefinedMenuItem::separator());
             let _ = settings.append(&item("signout", &format!("Sign out (removes keys from the {})", platform::SECRET_STORE), true));
@@ -425,6 +440,11 @@ impl App {
                 self.save_cfg();
                 self.start_watch();
             }
+            "localpage" => {
+                if let Some(port) = self.local_port {
+                    open(&local::url(port, &self.cfg.local_token));
+                }
+            }
             "web" => open(&self.cfg.server_url),
             "files" => {
                 let dir = platform::downloads_dir();
@@ -468,6 +488,7 @@ impl App {
                 self.key = None;
                 self.account_key = None;
                 self.history.clear();
+                    self.local_clips.clear();
                 self.shared = sync::new_shared();
             }
             other => {
@@ -495,11 +516,16 @@ impl App {
                     self.key = None;
                     self.account_key = None;
                     self.history.clear();
+                    self.local_clips.clear();
                     self.shared = sync::new_shared();
                 }
                 self.status = s;
             }
+            UserEvent::Sync(Event::Sent(item)) => {
+                self.local_clips.push(local::Entry { id: item.id, text: item.text, created_at: item.created_at, incoming: false });
+            }
             UserEvent::Sync(Event::Clip { item, .. }) => {
+                self.local_clips.push(local::Entry { id: item.id.clone(), text: item.text.clone(), created_at: item.created_at.clone(), incoming: true });
                 if !self.history.iter().any(|c| c.id == item.id) {
                     self.history.push_front(item);
                     self.history.truncate(HISTORY_SHOWN);
@@ -507,6 +533,7 @@ impl App {
             }
             UserEvent::Sync(Event::Deleted(id)) => {
                 self.history.retain(|c| c.id != id);
+                self.local_clips.remove(&id);
                 if let Some(l) = &self.lan { l.forget(&id); }
             }
             UserEvent::Sync(Event::Notice(m)) | UserEvent::Info(m) => notify(&m),
@@ -517,6 +544,7 @@ impl App {
                 self.key = Some(key);
                 self.group_name = group_name.clone();
                 self.history.clear();
+                    self.local_clips.clear();
                 self.shared = sync::new_shared();
                 notify(&format!("This computer is now in the group \"{group_name}\"."));
                 self.start_sync();
@@ -531,6 +559,7 @@ impl App {
                     self.cfg.share_asked = false;
                     self.cfg.send_mac_clipboard = false;
                     self.history.clear();
+                    self.local_clips.clear();
                 }
                 self.cfg.server_url = server_url;
                 self.cfg.username = username;
@@ -575,6 +604,7 @@ impl App {
                     self.key = None;
                     self.account_key = None;
                     self.history.clear();
+                    self.local_clips.clear();
                     self.cfg.server_url = u;
                     // another server means another account: ask again about sharing this computer's clipboard
                     self.cfg.share_asked = false;
@@ -644,6 +674,8 @@ fn main() {
         group_name: String::new(),
         status: Status::Connecting,
         history: VecDeque::new(),
+        local_clips: local::Store::default(),
+        local_port: None,
         shared: sync::new_shared(),
         stop: None,
         watch_stop: None,

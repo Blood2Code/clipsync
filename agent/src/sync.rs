@@ -44,6 +44,8 @@ pub enum Event {
     Status(Status),
     /// `applied` = this clip was written to the clipboard
     Clip { item: ClipItem, applied: bool },
+    /// This computer sent a clip (shown on the local page; not added to the menu history)
+    Sent(ClipItem),
     Deleted(String),
     Notice(String),
     /// The name of the group this device is in (shown in the menu)

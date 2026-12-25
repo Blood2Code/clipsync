@@ -100,6 +100,8 @@ pub struct Params {
     pub max_clip_bytes: usize,
     /// When set, clips also go straight to devices on this network (before the server is tried).
     pub lan: Option<Arc<crate::lan::Lan>>,
+    /// Nothing goes to the server: clips reach only the devices on this network (and the ones that connect within the hour).
+    pub lan_only: bool,
 }
 
 pub async fn run(board: Arc<dyn Board>, p: Params, tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
@@ -208,12 +210,21 @@ async fn upload_and_announce(
     let id = uuid::Uuid::new_v4().to_string();
     let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let too_big_for_server = blob.len() > crate::lan::sealed_len(crate::blob::MAX_FILE_BYTES);
+    let lan_only = p.lan_only && p.lan.is_some();
+    let label = crate::blob::parse_image_meta(announcement)
+        .map(|m| format!("🖼 Image {}×{}", m.w, m.h))
+        .or_else(|| crate::blob::parse_file_meta(announcement).map(|m| format!("📎 {}", crate::blob::safe_name(&m.name))))
+        .unwrap_or_else(|| what.to_string());
     let blob = Arc::new(blob);
     let mut on_network = false;
     if let Some(lan) = &p.lan {
         on_network = lan.peer_count() > 0;
         lan.offer_blob(blob_id, blob.clone());
         lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
+    }
+    let _ = tx.send(Event::Sent(crate::sync::ClipItem { id: id.clone(), text: label, created_at: created.clone() }));
+    if lan_only {
+        return Sent::Ok;
     }
     if too_big_for_server {
         if !on_network {
@@ -303,6 +314,10 @@ async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &
     // devices on this network get it first and even if the server is down; the others dedupe by id
     if let Some(lan) = &p.lan {
         lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
+    }
+    let _ = tx.send(Event::Sent(crate::sync::ClipItem { id: id.clone(), text: text.to_string(), created_at: created.clone() }));
+    if p.lan_only && p.lan.is_some() {
+        return Sent::Ok;
     }
     post_to_server(p, &id, &payload, &created, tx, stop).await
 }

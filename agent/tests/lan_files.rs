@@ -65,7 +65,7 @@ async fn a_40_mb_file_travels_over_the_network_without_a_server_and_a_60_mb_one_
 
     let board = Arc::new(FileBoard { count: AtomicI64::new(1), files: Mutex::new(vec![]) });
     let (wtx, mut wrx) = mpsc::unbounded_channel::<Event>();
-    let params_a = watch::Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, max_clip_bytes: 1_000_000, lan: Some(a.clone()) };
+    let params_a = watch::Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, max_clip_bytes: 1_000_000, lan: Some(a.clone()), lan_only: false };
     tokio::spawn(watch::run(board.clone(), params_a, wtx, stop_rx));
     tokio::time::sleep(Duration::from_millis(600)).await;
 

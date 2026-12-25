@@ -149,7 +149,7 @@ async fn mac_copy_is_sent_and_own_writes_are_not_echoed() {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let params = mac_watch::Params { server_url: server.clone(), token: mac, key, max_clip_bytes: 1_000_000, lan: None };
+    let params = mac_watch::Params { server_url: server.clone(), token: mac, key, max_clip_bytes: 1_000_000, lan: None, lan_only: false };
     let h = tokio::spawn(mac_watch::run(Arc::new(SystemBoard), params, tx, stop_rx));
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
@@ -263,7 +263,7 @@ async fn an_image_copied_on_one_mac_arrives_pixel_for_pixel_on_another() {
     // sender: the first device, watching a fake pasteboard
     let (tx, mut srx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000, lan: None };
+    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000, lan: None, lan_only: false };
     let h = tokio::spawn(clipsync_agent::watch::run(Arc::new(ImageBoard(img.clone())), params, tx, stop_rx));
 
     wait_for(&mut rrx, |e| matches!(e, Event::Clip { applied: true, .. })).await;
@@ -333,7 +333,7 @@ async fn a_copied_file_is_saved_safely_on_the_other_device() {
 
     let (tx, mut srx) = mpsc::unbounded_channel();
     let (stop_tx, stop_rx) = watch::channel(false);
-    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000, lan: None };
+    let params = clipsync_agent::watch::Params { server_url: server.clone(), token: a.token.clone(), key: a.group_key, max_clip_bytes: 1_000_000, lan: None, lan_only: false };
     let h = tokio::spawn(clipsync_agent::watch::run(Arc::new(FileBoard(vec![sent.clone(), src.clone()])), params, tx, stop_rx));
 
     wait_for(&mut rrx, |e| matches!(e, Event::Clip { applied: true, .. })).await;

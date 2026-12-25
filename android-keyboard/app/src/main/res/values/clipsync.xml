@@ -63,7 +63,7 @@
     <string name="clipsync_set_receive" translatable="false">Receive from other devices</string>
     <string name="clipsync_set_receive_sub" translatable="false">Keeps a connection open in the background</string>
     <string name="clipsync_set_lan" translatable="false">Sync directly on this network</string>
-    <string name="clipsync_set_lan_sub" translatable="false">Also talks to your Mac on the same Wi-Fi without the server. Needs "Receive from other devices". Allow access to devices on your network when asked.</string>
+    <string name="clipsync_set_lan_sub" translatable="false">Talks to your Mac on the same Wi-Fi directly. While it is on, what you copy goes only to devices on this network, not to the server (so it does not show on the web page). Needs "Receive from other devices". Allow access to devices on your network when asked.</string>
     <string name="clipsync_lan_denied" translatable="false">Without access to devices on your network, direct sync cannot work.</string>
     <string name="clipsync_lan_direct" translatable="false">Waiting for clips · direct</string>
     <string name="clipsync_set_battery" translatable="false">Battery: allow background use</string>

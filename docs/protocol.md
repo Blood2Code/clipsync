@@ -92,7 +92,7 @@ Send `{"type":"ping"}` about every 25 seconds. Reconnect with exponential backof
 
 ## 5. Same-network sync (optional)
 
-Devices of one group on the same network can exchange clips directly. The server is still needed to sign in and pair, for
+Devices of one group on the same network can exchange clips directly. The reference clients offer this as a mode in which **nothing is sent to the server** while it is on (clips reach only devices connected on the network, plus devices that connect within the hour, via the catch-up list); the Mac agent also serves a read-only page on `127.0.0.1` with a secret in its address to show them ([`agent/src/local.rs`](../agent/src/local.rs)). The server is still needed to sign in and pair, for
 the web page, and as the fallback; nothing here replaces it. Clips are the same encrypted `payload` strings as above, so
 a client that already encrypts and decrypts clips only needs a new transport. Reference: [`agent/src/lan.rs`](../agent/src/lan.rs).
 Text clips travel directly. Images and files are announced directly too, and their blobs are fetched straight from the device that sent the clip (below); the server is the fallback for blobs it can hold (images up to 10 MiB, files up to 25 MiB). **Files between 25 and 50 MiB exist only on the sending device and travel only on the same network.**

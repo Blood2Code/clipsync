@@ -43,6 +43,12 @@ object Sender {
             .put("payload", Crypto.encrypt(key, text))
             .put("createdAt", Instant.now().toString())
             .put("groupId", store.groupId)
+        // "Directly on this network" means nothing goes to the server: only the devices on this network get it
+        // (and the ones that connect within the hour, from the catch-up list)
+        if (lanOnly(store)) {
+            LanHub.broadcast(id, entry.getString("payload"), entry.getString("createdAt"))
+            return SendOutcome.Queued
+        }
         store.queueFile(id).writeText(entry.toString())
         // Macs on this network get it first and even without a server; the server path below dedupes by id on their side.
         // (Text only: an image or file announcement would reach the Mac before its blob is uploaded.)
@@ -79,13 +85,19 @@ object Sender {
         val blobId = UUID.randomUUID().toString()
         val meta = Blob.ImageMeta(blobId, prepared.mime, prepared.w, prepared.h, prepared.bytes.size.toLong(), prepared.thumb, "image/jpeg")
         val sealed = Blob.seal(key, blobId, prepared.bytes)
-        store.blobFile(id).writeBytes(sealed)
+        val onlyHere = lanOnly(store)
+        if (!onlyHere) store.blobFile(id).writeBytes(sealed)
         val entry = JSONObject()
             .put("id", id)
             .put("payload", Crypto.encrypt(key, Blob.encodeImageMeta(meta)))
             .put("createdAt", Instant.now().toString())
             .put("groupId", store.groupId)
             .put("blobId", blobId)
+        if (onlyHere) {
+            LanHub.offerBlob(blobId, sealed)
+            LanHub.broadcast(id, entry.getString("payload"), entry.getString("createdAt"))
+            return SendOutcome.Queued
+        }
         store.queueFile(id).writeText(entry.toString())
         // Macs on this network fetch the bytes from us; the others get them from the server below
         LanHub.offerBlob(blobId, sealed)
@@ -122,8 +134,8 @@ object Sender {
         val sealed = Blob.seal(key, blobId, bytes)
         val payload = Crypto.encrypt(key, Blob.encodeFileMeta(meta))
         val createdAt = Instant.now().toString()
-        if (bytes.size > Blob.MAX_FILE_BYTES) {
-            // too big for the server: it exists only here, for devices on this network
+        if (bytes.size > Blob.MAX_FILE_BYTES || lanOnly(store)) {
+            // too big for the server, or "directly on this network" is on: it exists only here, for devices on this network
             LanHub.offerBlob(blobId, sealed)
             LanHub.broadcast(id, payload, createdAt)
             return SendOutcome.Queued
@@ -142,6 +154,9 @@ object Sender {
         immediate.execute { SendWorker.deliver(ctx, id) }
         return SendOutcome.Queued
     }
+
+    /** "Sync directly on this network" is on and running: nothing is queued for the server. */
+    private fun lanOnly(store: Store) = store.lanSync && LanHub.client != null
 
     private fun schedule(ctx: Context, id: String) {
         val request = OneTimeWorkRequestBuilder<SendWorker>()
