@@ -2,11 +2,13 @@
 //!
 //! Used with "sync directly on this network", where nothing goes to the server and so nothing shows on the web page.
 //! - Listens on the loopback address only, so no other device can reach it.
-//! - Opening the page goes through a one-time code (valid 60 s) that the app puts in the address it opens; the first
-//!   request swaps it for a session cookie (`HttpOnly; SameSite=Strict`) and redirects. So the address that other local
-//!   users could see in the process list is useless a minute later, nothing long-lived is written to disk, and another web
-//!   page cannot read the clips (a browser lets any site make requests to 127.0.0.1, but without the cookie it gets 404).
-//!   The `Host` header must be ours, which stops DNS rebinding.
+//! - Opening the page goes through a one-time code (valid 60 s). The app does not put it on a command line (other users
+//!   can read those): it writes a tiny redirect file only the current user can read and opens that file. The code is
+//!   exchanged for a page that holds a session secret in its own memory and sends it as a request header. There is no cookie
+//!   (cookies are shared between all ports of 127.0.0.1, so another local web server would receive it), nothing long-lived is
+//!   stored, a new page replaces the previous session, and a session ends after 8 hours. Another web page cannot read the
+//!   clips: a browser lets any site make requests to 127.0.0.1, but it cannot add our header without a CORS preflight, which
+//!   we never allow. The `Host` header must be ours, which stops DNS rebinding.
 //! - Read-only, no CORS headers, nothing is stored on disk: the list lives in memory until the app quits.
 //! - The page puts clip text into the document with `textContent`, never as HTML.
 
@@ -77,16 +79,18 @@ fn random_hex(n: usize) -> String {
 }
 
 const NONCE_LIFE: Duration = Duration::from_secs(60);
+const SESSION_LIFE: Duration = Duration::from_secs(8 * 3600);
 
-/// Who may read the page: holders of the session cookie, which a one-time code from [`Access::open_url`] hands out.
+/// Who may read the clips: the page that was opened with a one-time code, and nobody else.
 pub struct Access {
-    session: String,
     nonces: Mutex<Vec<(String, std::time::Instant)>>,
+    /// at most one session: opening the page again ends the previous one
+    session: Mutex<Option<(String, std::time::Instant)>>,
 }
 
 impl Access {
     pub fn new() -> Arc<Access> {
-        Arc::new(Access { session: random_hex(16), nonces: Mutex::new(Vec::new()) })
+        Arc::new(Access { nonces: Mutex::new(Vec::new()), session: Mutex::new(None) })
     }
 
     /// An address that works once, within a minute.
@@ -99,21 +103,42 @@ impl Access {
         format!("http://127.0.0.1:{port}/open/{nonce}")
     }
 
-    fn redeem(&self, nonce: &str) -> bool {
+    /// A new session if the one-time code is good (the code is used up either way).
+    fn redeem(&self, nonce: &str) -> Option<String> {
         let mut n = self.nonces.lock().unwrap();
         n.retain(|(_, t)| t.elapsed() < NONCE_LIFE);
-        match n.iter().position(|(x, _)| x == nonce) {
-            Some(i) => {
-                n.remove(i);
-                true
-            }
-            None => false,
-        }
+        let i = n.iter().position(|(x, _)| x == nonce)?;
+        n.remove(i);
+        let session = random_hex(16);
+        *self.session.lock().unwrap() = Some((session.clone(), std::time::Instant::now()));
+        Some(session)
     }
 
-    fn cookie_ok(&self, header: Option<&str>) -> bool {
-        header.is_some_and(|h| h.split(';').any(|c| c.trim() == format!("cs={}", self.session)))
+    fn session_ok(&self, presented: Option<&str>) -> bool {
+        let s = self.session.lock().unwrap();
+        match (&*s, presented) {
+            (Some((secret, at)), Some(p)) => at.elapsed() < SESSION_LIFE && secret == p,
+            _ => false,
+        }
     }
+}
+
+/// A one-line redirect page that only the current user can read, to open instead of passing the address (with its
+/// one-time code) as a command-line argument. Overwrites the previous one.
+pub fn launcher_file(dir: &std::path::Path, url: &str) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("open-local-page.html");
+    let _ = std::fs::remove_file(&path);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&path)?;
+    std::io::Write::write_all(&mut f, format!("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={url}\"><title>ClipSync</title>").as_bytes())?;
+    Ok(path)
 }
 
 /// Starts serving on 127.0.0.1 (the preferred port if it is free, else any) until `stop`. Returns the port.
@@ -148,15 +173,14 @@ struct Reply {
     status: &'static str,
     ctype: &'static str,
     body: String,
-    extra: String,
 }
 
 impl Reply {
     fn not_found() -> Reply {
-        Reply { status: "404 Not Found", ctype: "text/plain; charset=utf-8", body: String::new(), extra: String::new() }
+        Reply { status: "404 Not Found", ctype: "text/plain; charset=utf-8", body: String::new() }
     }
     fn ok(ctype: &'static str, body: String) -> Reply {
-        Reply { status: "200 OK", ctype, body, extra: String::new() }
+        Reply { status: "200 OK", ctype, body }
     }
 }
 
@@ -172,11 +196,10 @@ async fn handle(mut s: TcpStream, store: &Store, access: &Access, port: u16) -> 
     }
     let r = route(&buf, store, access, port);
     let head = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'\r\nConnection: close\r\n\r\n",
         r.status,
         r.ctype,
-        r.body.len(),
-        r.extra
+        r.body.len()
     );
     s.write_all(head.as_bytes()).await?;
     s.write_all(r.body.as_bytes()).await?;
@@ -200,24 +223,16 @@ fn route(raw: &[u8], store: &Store, access: &Access, port: u16) -> Reply {
     }
     let path = target.split('?').next().unwrap_or("");
     if let Some(nonce) = path.strip_prefix("/open/") {
-        if !access.redeem(nonce) {
-            return Reply::not_found();
-        }
-        return Reply {
-            status: "302 Found",
-            ctype: "text/plain; charset=utf-8",
-            body: String::new(),
-            extra: format!("Location: /\r\nSet-Cookie: cs={}; HttpOnly; SameSite=Strict; Path=/\r\n", access.session),
+        return match access.redeem(nonce) {
+            Some(session) => Reply::ok("text/html; charset=utf-8", PAGE.replace("__SESSION__", &session)),
+            None => Reply::not_found(),
         };
     }
-    if !access.cookie_ok(header("cookie")) {
-        return Reply::not_found();
+    // the data needs the session secret as a header: a cross-site page cannot send it without a CORS preflight
+    if path == "/api/clips" && access.session_ok(header("x-clipsync-session")) {
+        return Reply::ok("application/json", store.json());
     }
-    match path {
-        "/" => Reply::ok("text/html; charset=utf-8", PAGE.to_string()),
-        "/api/clips" => Reply::ok("application/json", store.json()),
-        _ => Reply::not_found(),
-    }
+    Reply::not_found()
 }
 
 const PAGE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -237,6 +252,7 @@ button{margin-left:auto;background:#262626;color:#ececec;border:1px solid #3a3a3
 <p class="sub">Only this computer can open this page. Clips travel directly between your devices on the same network and are not sent to the server, so they do not appear on the web page. The list is kept in memory until the app quits.</p>
 <div id="list"></div></main>
 <script>
+const SESSION='__SESSION__';
 const list=document.getElementById('list');let last='';
 function render(clips){
   const sig=JSON.stringify(clips.map(c=>c.id));if(sig===last)return;last=sig;
@@ -253,7 +269,7 @@ function render(clips){
     box.append(meta,pre);list.append(box);
   }
 }
-async function tick(){try{const r=await fetch('/api/clips',{cache:'no-store'});if(r.ok)render((await r.json()).clips)}catch(e){}}
+async function tick(){try{const r=await fetch('/api/clips',{cache:'no-store',headers:{'X-ClipSync-Session':SESSION}});if(r.ok)render((await r.json()).clips)}catch(e){}}
 tick();setInterval(tick,2000);
 </script></body></html>"#;
 
@@ -261,8 +277,8 @@ tick();setInterval(tick,2000);
 mod tests {
     use super::*;
 
-    fn req(path: &str, host: &str, cookie: Option<&str>) -> Vec<u8> {
-        let c = cookie.map(|c| format!("Cookie: {c}\r\n")).unwrap_or_default();
+    fn req(path: &str, host: &str, session: Option<&str>) -> Vec<u8> {
+        let c = session.map(|c| format!("X-ClipSync-Session: {c}\r\n")).unwrap_or_default();
         format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{c}\r\n").into_bytes()
     }
 
@@ -270,39 +286,46 @@ mod tests {
         url.rsplit('/').next().unwrap().to_string()
     }
 
+    fn session_in(page: &str) -> String {
+        page.split("const SESSION='").nth(1).unwrap().split('\'').next().unwrap().to_string()
+    }
+
     #[test]
-    fn a_one_time_code_becomes_a_session_cookie_and_nothing_else_reads_the_clips() {
+    fn a_one_time_code_opens_the_page_and_only_that_page_can_read_the_clips() {
         let store = Store::default();
         store.push(Entry { id: "1".into(), text: "<script>alert(1)</script> hello".into(), created_at: "2026-01-01T00:00:00Z".into(), incoming: true });
         let access = Access::new();
         let host = "127.0.0.1:5000";
-        // no cookie, no page
         assert_eq!(route(&req("/", host, None), &store, &access, 5000).status, "404 Not Found");
         assert_eq!(route(&req("/api/clips", host, None), &store, &access, 5000).status, "404 Not Found");
-        // the code works once
         let nonce = nonce_of(&access.open_url(5000));
-        let r = route(&req(&format!("/open/{nonce}"), host, None), &store, &access, 5000);
-        assert_eq!(r.status, "302 Found");
-        assert!(r.extra.contains("HttpOnly") && r.extra.contains("SameSite=Strict") && r.extra.contains("Location: /"));
-        assert_eq!(route(&req(&format!("/open/{nonce}"), host, None), &store, &access, 5000).status, "404 Not Found", "used up");
-        assert_eq!(route(&req("/open/00000000000000000000000000000000", host, None), &store, &access, 5000).status, "404 Not Found");
-        // with the cookie
-        let cookie = format!("other=1; cs={}", access.session);
-        let page = route(&req("/", host, Some(&cookie)), &store, &access, 5000);
+        let page = route(&req(&format!("/open/{nonce}"), "localhost:5000", None), &store, &access, 5000);
         assert_eq!(page.status, "200 OK");
-        assert!(page.body.contains("textContent") && !page.body.contains("alert(1)"));
-        let api = route(&req("/api/clips", "localhost:5000", Some(&cookie)), &store, &access, 5000);
+        assert!(page.body.contains("textContent") && !page.body.contains("alert(1)") && !page.body.contains("__SESSION__"));
+        let session = session_in(&page.body);
+        assert_eq!(session.len(), 32);
+        assert_eq!(route(&req(&format!("/open/{nonce}"), host, None), &store, &access, 5000).status, "404 Not Found", "the code is used up");
+        assert_eq!(route(&req("/open/00000000000000000000000000000000", host, None), &store, &access, 5000).status, "404 Not Found");
+        let api = route(&req("/api/clips", host, Some(&session)), &store, &access, 5000);
+        assert_eq!(api.status, "200 OK");
         assert!(api.body.contains("<script>alert(1)</script> hello"), "clip text is data in JSON, never markup in the page");
-        // wrong cookie, wrong host, wrong method, junk
-        assert_eq!(route(&req("/", host, Some("cs=nope")), &store, &access, 5000).status, "404 Not Found");
-        assert_eq!(route(&req("/", "evil.example:5000", Some(&cookie)), &store, &access, 5000).status, "404 Not Found");
-        assert_eq!(route(&req("/", "127.0.0.1:6000", Some(&cookie)), &store, &access, 5000).status, "404 Not Found");
-        assert_eq!(route(format!("POST /api/clips HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n").as_bytes(), &store, &access, 5000).status, "404 Not Found");
+        // the secret is required, in the header only (a cookie or a query string is not accepted)
+        assert_eq!(route(&req("/api/clips", host, Some("nope")), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req(&format!("/api/clips?s={session}"), host, None), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(format!("GET /api/clips HTTP/1.1\r\nHost: {host}\r\nCookie: cs={session}\r\n\r\n").as_bytes(), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/api/clips", "evil.example:5000", Some(&session)), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/api/clips", "127.0.0.1:6000", Some(&session)), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(format!("POST /api/clips HTTP/1.1\r\nHost: {host}\r\nX-ClipSync-Session: {session}\r\n\r\n").as_bytes(), &store, &access, 5000).status, "404 Not Found");
         assert_eq!(route(&[0xff, 0xfe], &store, &access, 5000).status, "404 Not Found");
+        // opening the page again ends the previous session
+        let again = nonce_of(&access.open_url(5000));
+        let page2 = route(&req(&format!("/open/{again}"), host, None), &store, &access, 5000);
+        assert_eq!(route(&req("/api/clips", host, Some(&session)), &store, &access, 5000).status, "404 Not Found");
+        assert_eq!(route(&req("/api/clips", host, Some(&session_in(&page2.body))), &store, &access, 5000).status, "200 OK");
     }
 
     #[test]
-    fn codes_expire_and_only_a_few_are_kept() {
+    fn codes_and_sessions_expire() {
         let a = Access::new();
         let first = nonce_of(&a.open_url(1));
         for _ in 0..20 {
@@ -310,7 +333,27 @@ mod tests {
         }
         assert!(a.nonces.lock().unwrap().len() <= 9);
         a.nonces.lock().unwrap().iter_mut().for_each(|(_, t)| *t = std::time::Instant::now() - Duration::from_secs(61));
-        assert!(!a.redeem(&first), "a code older than a minute is refused");
+        assert!(a.redeem(&first).is_none(), "a code older than a minute is refused");
+        let n = nonce_of(&a.open_url(1));
+        let s = a.redeem(&n).unwrap();
+        assert!(a.session_ok(Some(&s)));
+        a.session.lock().unwrap().as_mut().unwrap().1 = std::time::Instant::now() - SESSION_LIFE - Duration::from_secs(1);
+        assert!(!a.session_ok(Some(&s)), "a session ends after 8 hours");
+    }
+
+    #[test]
+    fn the_launcher_file_is_private_and_holds_the_redirect() {
+        let dir = std::env::temp_dir().join(format!("clipsync-launch-{}", std::process::id()));
+        let p = launcher_file(&dir, "http://127.0.0.1:1/open/abc").unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("url=http://127.0.0.1:1/open/abc"));
+        let p2 = launcher_file(&dir, "http://127.0.0.1:1/open/def").unwrap();
+        assert!(std::fs::read_to_string(&p2).unwrap().contains("def"), "overwritten");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p2).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -328,7 +371,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn works_over_a_real_socket_with_the_cookie_flow() {
+    async fn works_over_a_real_socket() {
         let store = Store::default();
         store.push(Entry { id: "a".into(), text: "salom".into(), created_at: "2026-01-01T00:00:00Z".into(), incoming: false });
         let access = Access::new();
@@ -343,10 +386,10 @@ mod tests {
         }
         assert!(get(port, "/api/clips", "").await.starts_with("HTTP/1.1 404"));
         let url = access.open_url(port);
-        let r = get(port, url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap(), "").await;
-        assert!(r.starts_with("HTTP/1.1 302") && r.contains("Set-Cookie: cs="), "{r}");
-        let cookie = r.lines().find_map(|l| l.strip_prefix("Set-Cookie: ")).unwrap().split(';').next().unwrap().to_string();
-        let r = get(port, "/api/clips", &format!("Cookie: {cookie}\r\n")).await;
+        let page = get(port, url.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap(), "").await;
+        assert!(page.starts_with("HTTP/1.1 200") && !page.to_lowercase().contains("set-cookie"), "{page}");
+        let session = session_in(&page);
+        let r = get(port, "/api/clips", &format!("X-ClipSync-Session: {session}\r\n")).await;
         assert!(r.starts_with("HTTP/1.1 200") && r.contains("salom") && r.contains("no-store") && !r.to_lowercase().contains("access-control"), "{r}");
         let _ = stop_tx.send(true);
     }

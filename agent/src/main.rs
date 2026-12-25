@@ -441,7 +441,17 @@ impl App {
             }
             "localpage" => {
                 if let Some(port) = self.local_port {
-                    open(&self.local_access.open_url(port));
+                    // not as a command-line argument: other users of this computer can read those
+                    match local::launcher_file(&config::data_dir(), &self.local_access.open_url(port)) {
+                        Ok(file) => {
+                            open(&file.to_string_lossy());
+                            self.rt.spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                                let _ = std::fs::remove_file(file);
+                            });
+                        }
+                        Err(e) => notify(&format!("Could not open the local page: {e}")),
+                    }
                 }
             }
             "web" => open(&self.cfg.server_url),
