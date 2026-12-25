@@ -17,7 +17,7 @@
 
 use crate::api::ClipDto;
 use crate::crypto::Key;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use hkdf::Hkdf;
@@ -76,6 +76,68 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const FRESH_FOR: Duration = Duration::from_secs(60);
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Files and images move between devices on the same network without the server: the sender keeps the sealed blob
+/// (the very bytes it would upload) for a while and a device asks for it over the authenticated session.
+pub const LAN_MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+/// Raw bytes per `blob_data` frame (a little over 256 KiB as base64, far below the 2 MiB frame limit).
+const BLOB_FRAME_BYTES: usize = 192 * 1024;
+const BLOB_CACHE_BYTES: usize = 160 * 1024 * 1024;
+const BLOB_CACHE_AGE: Duration = Duration::from_secs(3600);
+/// Requests from one device that we serve at once (one is sent, the rest wait).
+const MAX_UPLOADS_PER_PEER: usize = 4;
+const BLOB_HEAD_WAIT: Duration = Duration::from_secs(10);
+const BLOB_STALL: Duration = Duration::from_secs(20);
+
+/// The size of the sealed blob for `plain` bytes: header, plus a tag per 64 KiB chunk (see `blob.rs`).
+pub fn sealed_len(plain: u64) -> usize {
+    plain as usize + 20 + (plain as usize / crate::blob::CHUNK + 1) * 16
+}
+
+fn valid_blob_id(id: &str) -> bool {
+    id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+#[derive(Default)]
+struct BlobCache {
+    items: VecDeque<(String, Arc<Vec<u8>>, std::time::Instant)>,
+}
+
+impl BlobCache {
+    fn put(&mut self, id: &str, data: Arc<Vec<u8>>) {
+        self.items.retain(|(i, _, t)| i != id && t.elapsed() < BLOB_CACHE_AGE);
+        self.items.push_front((id.to_string(), data, std::time::Instant::now()));
+        // newest first; drop the oldest until it fits, but always keep the newest
+        while self.items.len() > 1 && self.items.iter().map(|(_, d, _)| d.len()).sum::<usize>() > BLOB_CACHE_BYTES {
+            self.items.pop_back();
+        }
+    }
+    fn get(&mut self, id: &str) -> Option<Arc<Vec<u8>>> {
+        self.items.retain(|(_, _, t)| t.elapsed() < BLOB_CACHE_AGE);
+        self.items.iter().find(|(i, _, _)| i == id).map(|(_, d, _)| d.clone())
+    }
+}
+
+enum BlobMsg {
+    Head(u64),
+    Data { i: u64, bytes: Vec<u8> },
+    Missing,
+}
+
+struct FetchSlot {
+    peer: String,
+    tx: mpsc::UnboundedSender<BlobMsg>,
+}
+
+/// One blob we are sending to a peer.
+struct Upload {
+    id: String,
+    data: Arc<Vec<u8>>,
+    offset: usize,
+    index: u64,
+    head_sent: bool,
+}
+
 
 fn derive(group_key: &Key, info: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -151,6 +213,8 @@ fn valid_device_id(id: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct LanClip {
     pub dto: ClipDto,
+    /// the device that sent it: a blob the clip announces can be fetched from it directly
+    pub peer: String,
     /// false for old catch-up clips: show them, do not overwrite the clipboard
     pub apply: bool,
 }
@@ -178,6 +242,8 @@ struct Inner {
     /// ids of every clip seen, so that dropping an old clip from `recent` does not make it acceptable again
     seen: Mutex<VecDeque<String>>,
     deleted_sink: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    blobs: Mutex<BlobCache>,
+    fetches: Mutex<HashMap<String, FetchSlot>>,
     incoming: mpsc::UnboundedSender<LanClip>,
     half_open: Arc<Semaphore>,
     idle_limit: Duration,
@@ -206,6 +272,8 @@ impl Lan {
             recent: Mutex::new(VecDeque::new()),
             seen: Mutex::new(VecDeque::new()),
             deleted_sink: Mutex::new(None),
+            blobs: Mutex::new(BlobCache::default()),
+            fetches: Mutex::new(HashMap::new()),
             incoming,
             half_open: Arc::new(Semaphore::new(MAX_HALF_OPEN)),
             idle_limit,
@@ -237,6 +305,68 @@ impl Lan {
     /// Receives the ids of clips that a peer says were deleted (so the app can remove them from its history).
     pub fn on_deleted(&self, tx: mpsc::UnboundedSender<String>) {
         *self.inner.deleted_sink.lock().unwrap() = Some(tx);
+    }
+
+    /// Keeps a sealed blob so devices on this network can fetch it from us.
+    pub fn offer_blob(&self, id: &str, sealed: Arc<Vec<u8>>) {
+        if valid_blob_id(id) {
+            self.inner.blobs.lock().unwrap().put(id, sealed);
+        }
+    }
+
+    /// Fetches the sealed blob `blob_id` straight from `peer` (at most `max_sealed` bytes). The caller decrypts it
+    /// (which also proves it is the right blob: the id is part of the encryption).
+    pub async fn fetch_blob(&self, peer: &str, blob_id: &str, max_sealed: usize) -> Result<Vec<u8>, String> {
+        if !valid_blob_id(blob_id) {
+            return Err("bad blob id".into());
+        }
+        let queue = self.inner.peers.lock().unwrap().get(peer).map(|p| p.tx.clone()).ok_or("that device is not connected")?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut f = self.inner.fetches.lock().unwrap();
+            if f.contains_key(blob_id) {
+                return Err("already being fetched".into());
+            }
+            f.insert(blob_id.to_string(), FetchSlot { peer: peer.to_string(), tx });
+        }
+        struct Guard<'a>(&'a Inner, &'a str);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.fetches.lock().unwrap().remove(self.1);
+            }
+        }
+        let _guard = Guard(&self.inner, blob_id);
+        let ask = serde_json::json!({"type": "blob_get", "id": blob_id}).to_string();
+        queue.try_send(ask).map_err(|_| "that device is busy")?;
+        // chunks of an earlier, abandoned answer to the same id may still be on their way: skip them
+        let first = tokio::time::timeout(BLOB_HEAD_WAIT, async {
+            loop {
+                match rx.recv().await {
+                    Some(BlobMsg::Data { .. }) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        let size = match first {
+            Ok(Some(BlobMsg::Head(n))) if n >= 36 && n <= max_sealed as u64 => n as usize,
+            Ok(Some(BlobMsg::Head(_))) => return Err("the file is larger than allowed".into()),
+            Ok(Some(BlobMsg::Missing)) => return Err("that device no longer has it".into()),
+            _ => return Err("that device did not answer".into()),
+        };
+        let mut out = Vec::with_capacity(size);
+        let mut next = 0u64;
+        while out.len() < size {
+            match tokio::time::timeout(BLOB_STALL, rx.recv()).await {
+                Ok(Some(BlobMsg::Data { i, bytes })) if i == next && !bytes.is_empty() && out.len() + bytes.len() <= size => {
+                    out.extend_from_slice(&bytes);
+                    next += 1;
+                }
+                Ok(Some(BlobMsg::Missing)) => return Err("that device no longer has it".into()),
+                _ => return Err("the transfer broke off".into()),
+            }
+        }
+        Ok(out)
     }
 
     pub fn peer_count(&self) -> usize {
@@ -449,7 +579,7 @@ enum Accepted {
     Deleted,
 }
 
-fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool) -> Accepted {
+fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool, peer: &str) -> Accepted {
     let Ok(dto) = serde_json::from_value::<ClipDto>(v.clone()) else { return Accepted::Ignored };
     if dto.id.is_empty() || dto.id.len() > 64 || dto.payload.len() > MAX_FRAME_BYTES || !plausible(&dto.created_at) {
         return Accepted::Ignored;
@@ -458,7 +588,7 @@ fn accept_clip(inner: &Inner, v: &serde_json::Value, apply: bool) -> Accepted {
         return Accepted::Deleted;
     }
     if remember(inner, &dto) {
-        let _ = inner.incoming.send(LanClip { dto, apply });
+        let _ = inner.incoming.send(LanClip { dto, peer: peer.to_string(), apply });
         return Accepted::New;
     }
     Accepted::Ignored
@@ -493,6 +623,7 @@ where
     };
     let first = serde_json::json!({"type": "recent", "clips": recent, "deleted": recent_deleted()}).to_string();
     let mut alive = send_frame(&mut ws, next_out(&first)).await;
+    let mut uploads: VecDeque<Upload> = VecDeque::new();
     let mut last_rx = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
@@ -506,6 +637,24 @@ where
                 None => break, // replaced by a preferred connection
             },
             _ = ping.tick() => alive = send_frame(&mut ws, next_out(r#"{"type":"ping"}"#)).await,
+            // one blob frame per turn, so pings, clips and incoming frames are never starved by a big transfer
+            _ = std::future::ready(()), if !uploads.is_empty() => {
+                let up = uploads.front_mut().expect("not empty");
+                let frame = if !up.head_sent {
+                    up.head_sent = true;
+                    serde_json::json!({"type": "blob_head", "id": up.id, "size": up.data.len()}).to_string()
+                } else {
+                    let end = (up.offset + BLOB_FRAME_BYTES).min(up.data.len());
+                    let f = serde_json::json!({"type": "blob_data", "id": up.id, "i": up.index, "d": STANDARD.encode(&up.data[up.offset..end])}).to_string();
+                    up.offset = end;
+                    up.index += 1;
+                    f
+                };
+                if uploads.front().is_some_and(|u| u.head_sent && u.offset >= u.data.len()) {
+                    uploads.pop_front();
+                }
+                alive = send_frame(&mut ws, next_out(&frame)).await;
+            },
             msg = ws.next() => match msg {
                 Some(Ok(Message::Text(t))) => {
                     // anything that is not exactly the next authentic frame ends the connection
@@ -515,7 +664,7 @@ where
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&inner_text) else { continue };
                     match v["type"].as_str() {
                         Some("clip") => {
-                            if let Accepted::Deleted = accept_clip(&inner, &v["clip"], true) {
+                            if let Accepted::Deleted = accept_clip(&inner, &v["clip"], true, &peer_id) {
                                 if let Some(id) = v["clip"]["id"].as_str() {
                                     alive = send_frame(&mut ws, next_out(&deleted_frame(id))).await;
                                 }
@@ -538,9 +687,34 @@ where
                             if let Some(list) = v["clips"].as_array() {
                                 for (i, c) in list.iter().take(RECENT).enumerate().rev() {
                                     let apply = i == 0 && is_fresh(c["createdAt"].as_str().unwrap_or(""));
-                                    accept_clip(&inner, c, apply);
+                                    accept_clip(&inner, c, apply, &peer_id);
                                 }
                             }
+                        }
+                        Some("blob_get") => {
+                            let Some(id) = v["id"].as_str().filter(|i| valid_blob_id(i)) else { continue };
+                            // asking again means the first answer is no longer wanted: start over
+                            uploads.retain(|u| u.id != id);
+                            if uploads.len() >= MAX_UPLOADS_PER_PEER {
+                                continue;
+                            }
+                            let found = inner.blobs.lock().unwrap().get(id);
+                            match found {
+                                Some(data) => uploads.push_back(Upload { id: id.to_string(), data, offset: 0, index: 0, head_sent: false }),
+                                None => alive = send_frame(&mut ws, next_out(&serde_json::json!({"type": "blob_none", "id": id}).to_string())).await,
+                            }
+                        }
+                        Some(kind @ ("blob_head" | "blob_data" | "blob_none")) => {
+                            let Some(id) = v["id"].as_str() else { continue };
+                            // only the device we asked may answer, and only while we are waiting
+                            let tx = inner.fetches.lock().unwrap().get(id).filter(|s| s.peer == peer_id).map(|s| s.tx.clone());
+                            let Some(tx) = tx else { continue };
+                            let msg = match kind {
+                                "blob_head" => v["size"].as_u64().map(BlobMsg::Head),
+                                "blob_none" => Some(BlobMsg::Missing),
+                                _ => v["i"].as_u64().zip(v["d"].as_str().and_then(|d| STANDARD.decode(d).ok())).map(|(i, bytes)| BlobMsg::Data { i, bytes }),
+                            };
+                            let _ = tx.send(msg.unwrap_or(BlobMsg::Missing));
                         }
                         _ => {}
                     }
@@ -902,5 +1076,83 @@ mod tests {
         // the sealed frames in the file open with the keys in the file
         assert_eq!(open(&d2l, 0, v["sealedCounter0"].as_str().unwrap()).as_deref(), Some(inner));
         assert_eq!(open(&l2d, 7, v["sealedCounter7"].as_str().unwrap()).as_deref(), Some(inner));
+    }
+
+    async fn connected_pair() -> (Lan, Lan, String, String) {
+        let key = [7u8; 32];
+        let (a, _ra) = node(key, "aaaa").await;
+        let (b, _rb) = node(key, "bbbb").await;
+        b.connect(local(&a)).await.unwrap();
+        until(|| a.peer_count() == 1 && b.peer_count() == 1).await;
+        (a, b, "aaaa".into(), "bbbb".into())
+    }
+
+    fn blob_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_blob_is_fetched_straight_from_the_device_that_has_it() {
+        let (a, b, a_id, _) = connected_pair().await;
+        // sizes around the frame size, and several frames
+        for len in [36usize, 1000, BLOB_FRAME_BYTES - 1, BLOB_FRAME_BYTES, BLOB_FRAME_BYTES + 1, 3 * 1024 * 1024 + 5] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let id = blob_id();
+            a.offer_blob(&id, Arc::new(data.clone()));
+            let got = b.fetch_blob(&a_id, &id, len).await.unwrap();
+            assert_eq!(got, data, "{len} bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_largest_allowed_file_travels_and_stays_encrypted_end_to_end() {
+        let (a, b, a_id, _) = connected_pair().await;
+        let key: Key = [7u8; 32];
+        let plain: Vec<u8> = (0..LAN_MAX_FILE_BYTES as usize).map(|i| (i * 31 % 253) as u8).collect();
+        let id = blob_id();
+        let sealed = crate::blob::seal(&key, &id, &plain);
+        assert!(sealed.len() <= sealed_len(LAN_MAX_FILE_BYTES));
+        a.offer_blob(&id, Arc::new(sealed));
+        let got = b.fetch_blob(&a_id, &id, sealed_len(LAN_MAX_FILE_BYTES)).await.unwrap();
+        assert_eq!(crate::blob::open(&key, &id, &got).unwrap(), plain);
+        // a different id as the encryption context does not open it
+        assert!(crate::blob::open(&key, &blob_id(), &got).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_oversized_blob_is_refused_cleanly() {
+        let (a, b, a_id, b_id) = connected_pair().await;
+        assert!(b.fetch_blob(&a_id, &blob_id(), 1000).await.unwrap_err().contains("no longer has it"));
+        let id = blob_id();
+        a.offer_blob(&id, Arc::new(vec![9; 5000]));
+        assert!(b.fetch_blob(&a_id, &id, 4999).await.unwrap_err().contains("larger than allowed"));
+        assert!(b.fetch_blob("nobody", &id, 10_000).await.is_err());
+        assert!(b.fetch_blob(&a_id, "../etc/passwd", 10_000).await.is_err());
+        // the connection still works afterwards
+        assert_eq!(b.fetch_blob(&a_id, &id, 5000).await.unwrap().len(), 5000);
+        // and we never serve what we do not have, even to the device that asked first
+        assert!(a.fetch_blob(&b_id, &id, 5000).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn two_blobs_at_once_and_a_clip_in_between_all_arrive() {
+        let (a, b, a_id, _) = connected_pair().await;
+        let (i1, i2) = (blob_id(), blob_id());
+        a.offer_blob(&i1, Arc::new(vec![1; 2 * 1024 * 1024]));
+        a.offer_blob(&i2, Arc::new(vec![2; 1024 * 1024]));
+        let (r1, r2) = tokio::join!(b.fetch_blob(&a_id, &i1, 3_000_000), b.fetch_blob(&a_id, &i2, 3_000_000));
+        assert_eq!(r1.unwrap(), vec![1; 2 * 1024 * 1024]);
+        assert_eq!(r2.unwrap(), vec![2; 1024 * 1024]);
+    }
+
+    #[tokio::test]
+    async fn the_cache_keeps_the_newest_and_forgets_the_oldest() {
+        let mut c = BlobCache::default();
+        c.put("old", Arc::new(vec![0; BLOB_CACHE_BYTES - 10]));
+        c.put("new", Arc::new(vec![0; 100]));
+        assert!(c.get("old").is_none());
+        assert!(c.get("new").is_some());
+        c.put("huge", Arc::new(vec![0; BLOB_CACHE_BYTES + 1]));
+        assert!(c.get("huge").is_some(), "the newest is always kept");
     }
 }

@@ -164,8 +164,9 @@ impl App {
                             if proxy.send_event(UserEvent::Sync(Event::Deleted(id))).is_err() { break; }
                         }
                     });
-                    self.lan = Some(Arc::new(l));
-                    self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, stop_rx.clone()));
+                    let l = Arc::new(l);
+                    self.lan = Some(l.clone());
+                    self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, l, stop_rx.clone()));
                 }
                 Err(e) => notify(&format!("Could not start syncing on this network: {e}")),
             }

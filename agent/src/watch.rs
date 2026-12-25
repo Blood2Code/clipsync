@@ -192,7 +192,9 @@ async fn send_image(p: &Params, img: image::RgbaImage, tx: &mpsc::UnboundedSende
     upload_and_announce(p, &meta.blob, blob, &crate::blob::encode_image_meta(&meta), "image", tx, stop).await
 }
 
-/// Upload the sealed bytes as one raw blob (retrying on network trouble), then announce it with a small encrypted clip.
+/// Announce a blob and make it available. Devices on this network get the announcement at once and fetch the bytes
+/// from us; the server gets the upload and the announcement for the others. A blob bigger than the server takes
+/// (files up to 50 MB) goes only to devices on this network.
 async fn upload_and_announce(
     p: &Params,
     blob_id: &str,
@@ -202,10 +204,30 @@ async fn upload_and_announce(
     tx: &mpsc::UnboundedSender<Event>,
     stop: &mut watch::Receiver<bool>,
 ) -> Sent {
+    let payload = crypto::encrypt(&p.key, announcement);
+    let id = uuid::Uuid::new_v4().to_string();
+    let created = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let too_big_for_server = blob.len() > crate::lan::sealed_len(crate::blob::MAX_FILE_BYTES);
+    let blob = Arc::new(blob);
+    let mut on_network = false;
+    if let Some(lan) = &p.lan {
+        on_network = lan.peer_count() > 0;
+        lan.offer_blob(blob_id, blob.clone());
+        lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
+    }
+    if too_big_for_server {
+        if !on_network {
+            let _ = tx.send(Event::Notice(format!("The copied {what} is over 25 MB: it can only be sent to a device on the same network, and none is connected.")));
+        }
+        return Sent::Ok;
+    }
     for attempt in 0..4u32 {
-        match api::put_blob(&p.server_url, &p.token, blob_id, blob.clone()).await {
+        match api::put_blob(&p.server_url, &p.token, blob_id, (*blob).clone()).await {
             PostOutcome::Sent | PostOutcome::Duplicate => break,
             PostOutcome::Unauthorized => return Sent::AuthFailed,
+            // devices on this network already have it: only the server copy is missing
+            PostOutcome::Rejected(_) if on_network => return Sent::Ok,
+            PostOutcome::Retry(_) if on_network && attempt == 3 => return Sent::Ok,
             PostOutcome::Rejected(m) => {
                 let _ = tx.send(Event::Notice(format!("The copied {what} was not sent: {m}")));
                 return Sent::Ok;
@@ -222,10 +244,10 @@ async fn upload_and_announce(
             }
         }
     }
-    send(p, announcement, tx, stop).await
+    post_to_server(p, &id, &payload, &created, tx, stop).await
 }
 
-/// A copied file: read it (at most 25 MB), encrypt, upload. Directories and unreadable files are skipped with a notice.
+/// A copied file: read it (at most 25 MB, or 50 MB when a device on this network is connected), encrypt, upload. Directories and unreadable files are skipped with a notice.
 async fn send_file(p: &Params, path: &std::path::Path, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
     let skip = |why: &str| {
@@ -239,8 +261,10 @@ async fn send_file(p: &Params, path: &std::path::Path, tx: &mpsc::UnboundedSende
     if !meta_fs.is_file() {
         return skip("folders cannot be sent (compress it to a .zip first)");
     }
-    if meta_fs.len() > crate::blob::MAX_FILE_BYTES {
-        return skip("files over 25 MB cannot be sent");
+    // over 25 MB only devices on this network can take it (the server cannot)
+    let limit = if p.lan.as_ref().is_some_and(|l| l.peer_count() > 0) { crate::blob::MAX_LAN_FILE_BYTES } else { crate::blob::MAX_FILE_BYTES };
+    if meta_fs.len() > limit {
+        return skip(if limit == crate::blob::MAX_FILE_BYTES { "files over 25 MB can only be sent to a device on the same network (none is connected); the limit there is 50 MB" } else { "files over 50 MB cannot be sent" });
     }
     if meta_fs.len() > 2 * 1024 * 1024 {
         let _ = tx.send(Event::Notice(format!("Sending \"{name}\" ({:.1} MB)…", meta_fs.len() as f64 / 1048576.0)));
@@ -252,9 +276,9 @@ async fn send_file(p: &Params, path: &std::path::Path, tx: &mpsc::UnboundedSende
         // read at most the limit + 1 byte: a file that grows while it is read cannot blow the limit
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(&path).map_err(|e| e.to_string())?.take(crate::blob::MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > crate::blob::MAX_FILE_BYTES {
-            return Err("files over 25 MB cannot be sent".into());
+        std::fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > limit {
+            return Err("the file grew while it was being read".into());
         }
         let meta = crate::blob::FileMeta { blob: uuid::Uuid::new_v4().to_string(), name: name_for_meta, mime: "application/octet-stream".into(), size: bytes.len() as u64 };
         let sealed = crate::blob::seal(&key, &meta.blob, &bytes);
@@ -280,8 +304,12 @@ async fn send(p: &Params, text: &str, tx: &mpsc::UnboundedSender<Event>, stop: &
     if let Some(lan) = &p.lan {
         lan.broadcast(&api::ClipDto { id: id.clone(), payload: payload.clone(), created_at: created.clone() });
     }
+    post_to_server(p, &id, &payload, &created, tx, stop).await
+}
+
+async fn post_to_server(p: &Params, id: &str, payload: &str, created: &str, tx: &mpsc::UnboundedSender<Event>, stop: &mut watch::Receiver<bool>) -> Sent {
     for attempt in 0..4u32 {
-        match api::post_clip(&p.server_url, &p.token, &id, &payload, &created).await {
+        match api::post_clip(&p.server_url, &p.token, id, payload, created).await {
             PostOutcome::Sent | PostOutcome::Duplicate => return Sent::Ok,
             PostOutcome::Unauthorized => return Sent::AuthFailed,
             PostOutcome::Rejected(m) => {

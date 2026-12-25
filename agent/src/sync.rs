@@ -102,15 +102,34 @@ struct Ctx {
     sink: Arc<dyn ClipSink>,
     tx: mpsc::UnboundedSender<Event>,
     shared: SharedState,
+    /// set when clips also arrive directly from devices on this network
+    lan: Option<Arc<crate::lan::Lan>>,
 }
 
 impl Ctx {
+    /// The sealed bytes of a blob: from the device that sent the clip if it is on this network, else from the server.
+    /// `server_limit` is what the server accepts; a bigger blob exists only on the sending device.
+    async fn fetch_sealed(p: &Params, lan: Option<(Arc<crate::lan::Lan>, String)>, blob_id: &str, size: u64, server_limit: u64) -> Result<Vec<u8>, String> {
+        let limit = crate::lan::sealed_len(size);
+        let mut why = String::from("it was not sent from this network");
+        if let Some((lan, peer)) = lan {
+            match lan.fetch_blob(&peer, blob_id, limit).await {
+                Ok(b) => return Ok(b),
+                Err(e) => why = e,
+            }
+        }
+        if size > server_limit {
+            return Err(format!("it is over {} MB, so it can only come straight from the other device on the same network ({why})", server_limit / 1048576));
+        }
+        api::get_blob(&p.server_url, &p.token, blob_id, limit).await.map_err(|e| e.to_string())
+    }
+
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
     }
 
     /// Decrypts a clip and writes it to the sink if `apply`. Returns false if it was already handled.
-    fn handle(&self, dto: &ClipDto, apply: bool) -> bool {
+    fn handle(&self, dto: &ClipDto, apply: bool, peer: Option<&str>) -> bool {
         if !self.shared.lock().unwrap().mark(&dto.id) {
             return false;
         }
@@ -137,10 +156,10 @@ impl Ctx {
             return false;
         }
         if let Some(meta) = crate::blob::parse_image_meta(&text) {
-            return self.handle_image(dto, meta, apply);
+            return self.handle_image(dto, meta, apply, peer);
         }
         if let Some(meta) = crate::blob::parse_file_meta(&text) {
-            return self.handle_file(dto, meta, apply);
+            return self.handle_file(dto, meta, apply, peer);
         }
         let applied = if apply {
             match self.sink.set_text(&text) {
@@ -189,7 +208,8 @@ fn create_unique(dir: &std::path::Path, name: &str) -> std::io::Result<(std::pat
 
 impl Ctx {
     /// A file clip: fetched, decrypted, saved under a safe name in ~/Downloads/ClipSync, then put on the clipboard as a file.
-    fn handle_file(&self, dto: &ClipDto, meta: crate::blob::FileMeta, apply: bool) -> bool {
+    fn handle_file(&self, dto: &ClipDto, meta: crate::blob::FileMeta, apply: bool, peer: Option<&str>) -> bool {
+        let source = self.lan.clone().zip(peer.map(str::to_string));
         let shown = crate::blob::safe_name(&meta.name);
         let item = ClipItem { id: dto.id.clone(), text: format!("📎 {shown}"), created_at: dto.created_at.clone() };
         if !apply {
@@ -201,8 +221,7 @@ impl Ctx {
             static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
             let _slot = SLOTS.acquire().await;
             let result = async {
-                let limit = meta.size as usize + 20 + (meta.size as usize / crate::blob::CHUNK + 1) * 16;
-                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob, limit).await.map_err(|e| e.to_string())?;
+                let blob = Ctx::fetch_sealed(&p, source, &meta.blob, meta.size, crate::blob::MAX_FILE_BYTES).await?;
                 let (key, blob_id, name) = (p.key, meta.blob.clone(), shown.clone());
                 let path = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
                     let bytes = crate::blob::open(&key, &blob_id, &blob).map_err(str::to_string)?;
@@ -241,7 +260,8 @@ impl Ctx {
     }
 
     /// An image clip: the clip itself is tiny; the bytes are fetched, decrypted and put on the pasteboard in the background.
-    fn handle_image(&self, dto: &ClipDto, meta: crate::blob::ImageMeta, apply: bool) -> bool {
+    fn handle_image(&self, dto: &ClipDto, meta: crate::blob::ImageMeta, apply: bool, peer: Option<&str>) -> bool {
+        let source = self.lan.clone().zip(peer.map(str::to_string));
         let label = format!("🖼 Image {}×{}", meta.w, meta.h);
         let item = ClipItem { id: dto.id.clone(), text: label, created_at: dto.created_at.clone() };
         if !apply {
@@ -259,8 +279,7 @@ impl Ctx {
             let _slot = SLOTS.acquire().await;
             let result = async {
                 // ciphertext is the image plus the header and one tag per 64 KiB chunk
-                let limit = meta.size as usize + 20 + (meta.size as usize / crate::blob::CHUNK + 1) * 16;
-                let blob = api::get_blob(&p.server_url, &p.token, &meta.blob, limit).await.map_err(|e| e.to_string())?;
+                let blob = Ctx::fetch_sealed(&p, source, &meta.blob, meta.size, crate::image::MAX_IMAGE_BYTES as u64).await?;
                 let key = p.key;
                 let (mime, w, h, blob_id) = (meta.mime.clone(), meta.w, meta.h, meta.blob.clone());
                 let img = tokio::task::spawn_blocking(move || {
@@ -293,14 +312,15 @@ pub async fn run_lan(
     tx: mpsc::UnboundedSender<Event>,
     shared: SharedState,
     mut incoming: mpsc::UnboundedReceiver<crate::lan::LanClip>,
+    lan: Arc<crate::lan::Lan>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let ctx = Ctx { p, sink, tx, shared };
+    let ctx = Ctx { p, sink, tx, shared, lan: Some(lan) };
     loop {
         tokio::select! {
             _ = stop.changed() => return,
             clip = incoming.recv() => match clip {
-                Some(c) => { ctx.handle(&c.dto, c.apply); }
+                Some(c) => { ctx.handle(&c.dto, c.apply, Some(&c.peer)); }
                 None => return,
             },
         }
@@ -318,7 +338,7 @@ enum Outcome {
 
 /// Runs until `stop` becomes true (or the token is rejected).
 pub async fn run(p: Params, sink: Arc<dyn ClipSink>, tx: mpsc::UnboundedSender<Event>, shared: SharedState, mut stop: watch::Receiver<bool>) {
-    let ctx = Ctx { p, sink, tx, shared };
+    let ctx = Ctx { p, sink, tx, shared, lan: None };
     let mut attempt = 0u32;
     loop {
         if *stop.borrow() {
@@ -402,7 +422,7 @@ async fn connect_once(ctx: &Ctx, attempt: &mut u32) -> Outcome {
             let reconnect = std::mem::replace(&mut ctx.shared.lock().unwrap().connected_before, true);
             for (i, dto) in clips.iter().enumerate().rev() {
                 let is_newest = i == 0;
-                ctx.handle(dto, reconnect && is_newest);
+                ctx.handle(dto, reconnect && is_newest, None);
             }
         }
         Err(ApiError::Unauthorized) => return Outcome::AuthFailed,
@@ -444,7 +464,7 @@ fn handle_text(ctx: &Ctx, text: &str) -> bool {
     match v["type"].as_str() {
         Some("clip") => {
             if let Ok(dto) = serde_json::from_value::<ClipDto>(v["clip"].clone()) {
-                ctx.handle(&dto, true);
+                ctx.handle(&dto, true, None);
             }
         }
         Some("deleted") => {

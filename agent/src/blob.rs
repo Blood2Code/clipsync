@@ -107,7 +107,10 @@ pub fn parse_image_meta(text: &str) -> Option<ImageMeta> {
 // ---- files: same blob, announced by "clipsync:file:v1:{json}" ----
 
 pub const FILE_PREFIX: &str = "clipsync:file:v1:";
+/// What the server stores.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+/// What an announcement may claim: files between the two limits travel only directly between devices on one network.
+pub const MAX_LAN_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileMeta {
@@ -125,7 +128,7 @@ pub fn encode_file_meta(m: &FileMeta) -> String {
 pub fn parse_file_meta(text: &str) -> Option<FileMeta> {
     let m: FileMeta = serde_json::from_str(text.strip_prefix(FILE_PREFIX)?).ok()?;
     let id_ok = m.blob.len() == 36 && m.blob.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    (id_ok && m.name.chars().count() <= 1000 && m.mime.len() <= 200 && m.size <= MAX_FILE_BYTES).then_some(m)
+    (id_ok && m.name.chars().count() <= 1000 && m.mime.len() <= 200 && m.size <= MAX_LAN_FILE_BYTES).then_some(m)
 }
 
 const RUNNABLE: &[&str] = &[
@@ -209,7 +212,9 @@ mod tests {
         let m = FileMeta { blob: "123e4567-e89b-12d3-a456-426614174000".into(), name: "a.pdf".into(), mime: "application/pdf".into(), size: 1234 };
         assert_eq!(parse_file_meta(&encode_file_meta(&m)), Some(m.clone()));
         assert_eq!(parse_file_meta("hello"), None);
-        assert_eq!(parse_file_meta(&encode_file_meta(&FileMeta { size: 26 * 1024 * 1024, ..m.clone() })), None);
+        assert_eq!(parse_file_meta(&encode_file_meta(&FileMeta { size: 51 * 1024 * 1024, ..m.clone() })), None);
+        // between the server's limit and the network limit it is still a valid announcement (only devices on one network can fetch it)
+        assert!(parse_file_meta(&encode_file_meta(&FileMeta { size: 40 * 1024 * 1024, ..m.clone() })).is_some());
         assert_eq!(parse_file_meta(&encode_file_meta(&FileMeta { blob: "../x".into(), ..m })), None);
     }
 

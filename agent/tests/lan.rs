@@ -41,12 +41,12 @@ async fn a_copy_reaches_the_other_device_while_the_server_is_unreachable() {
 
     // device B (receiver)
     let (lan_tx_b, lan_rx_b) = mpsc::unbounded_channel::<LanClip>();
-    let b = Lan::start(Config { group_key: key, device_id: "bbbb".into() }, lan_tx_b, false).await.unwrap();
+    let b = Arc::new(Lan::start(Config { group_key: key, device_id: "bbbb".into() }, lan_tx_b, false).await.unwrap());
     let sink = Arc::new(Recorder::default());
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
     let (stop_tx, stop_rx) = tokio_watch::channel(false);
     let params_b = Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
-    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, stop_rx.clone()));
+    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, b.clone(), stop_rx.clone()));
 
     // device A (sender): its watcher sees the copy and sends it over the network
     let (lan_tx_a, _unused) = mpsc::unbounded_channel::<LanClip>();
