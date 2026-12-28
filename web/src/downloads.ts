@@ -10,7 +10,7 @@ interface Entry { id: Platform; name: string; requires: string; files: FileLink[
 export const DOWNLOADS: Entry[] = [
   {
     id: 'mac', name: 'Mac', requires: 'macOS 12 or newer, Apple silicon',
-    files: [{ label: 'Download for Mac', file: 'ClipSync.dmg', size: '6.6 MB' }],
+    files: [{ label: 'Download for Mac', file: 'ClipSync.dmg', size: '7.2 MB' }],
     steps: [
       'Open the file and drag ClipSync to Applications.',
       'Right-click ClipSync and choose Open the first time (it is not notarized by Apple yet).',
@@ -20,8 +20,8 @@ export const DOWNLOADS: Entry[] = [
   {
     id: 'windows', name: 'Windows', requires: 'Windows 10 or 11, 64-bit',
     files: [
-      { label: 'Download installer', file: 'ClipSync-Setup.exe', size: '6 MB', note: 'Installs for your user, no administrator rights' },
-      { label: 'Portable .exe', file: 'clipsync-agent.exe', size: '15 MB', note: 'Run it from anywhere, nothing is installed' },
+      { label: 'Download installer', file: 'ClipSync-Setup.exe', size: '6.4 MB', note: 'Installs for your user, no administrator rights' },
+      { label: 'Portable .exe', file: 'clipsync-agent.exe', size: '16.5 MB', note: 'Run it from anywhere, nothing is installed' },
     ],
     steps: [
       'Run the installer. If SmartScreen warns you, press “More info”, then “Run anyway”.',
@@ -32,8 +32,8 @@ export const DOWNLOADS: Entry[] = [
   {
     id: 'linux', name: 'Linux', requires: 'x86-64, a desktop with a system tray',
     files: [
-      { label: 'Download .deb', file: 'ClipSync-linux-amd64.deb', size: '6.6 MB', note: 'Debian, Ubuntu, Mint and friends' },
-      { label: 'Generic .tar.gz', file: 'clipsync-agent-linux-x64.tar.gz', size: '9 MB', note: 'Any other distribution' },
+      { label: 'Download .deb', file: 'ClipSync-linux-amd64.deb', size: '6.5 MB', note: 'Debian, Ubuntu, Mint and friends' },
+      { label: 'Generic .tar.gz', file: 'clipsync-agent-linux-x64.tar.gz', size: '9.8 MB', note: 'Any other distribution' },
     ],
     steps: [
       'Install the package (sudo apt install ./ClipSync-linux-amd64.deb) or unpack the archive and run clipsync-agent.',
