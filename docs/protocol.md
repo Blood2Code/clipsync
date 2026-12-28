@@ -56,6 +56,7 @@ An empty file is one chunk of length 0. Vectors: `tests/vectors/blob.json`.
 | `POST /api/auth/register` | `{username[3-64, a-z0-9._-], salt(16 bytes, base64url), authKey, wrappedAccountKey, groupName?, wrappedGroupKey, deviceName, kind}` → `201 {token, deviceId, groupId}` |
 | `POST /api/auth/login` | `{username, authKey, deviceName, kind}` → `{token, deviceId, groupId}` |
 | `GET /api/me` | → `{username, deviceId, wrappedAccountKey, group:{id, name, wrappedKey}}` |
+| `POST /api/groups/{id}/rotate` | body `{wrappedKey}`: a fresh group key wrapped with the account key (same format as when a group is created). The server stores it, deletes the group's clips and blobs (encrypted with the old key) and sends `group_changed` to the group's connected devices, which fetch `/api/me` and unwrap the new key. Done by the web page after a device is removed or moved away. |
 | `POST /api/pair/start` | → `{code, expiresAt}` (single use, 5 min). Build `clipsync://pair?s=<server>&c=<code>&k=<accountKey base64url>` |
 | `POST /api/pair/claim` (no auth) | `{code, deviceName, kind}` → `{token, deviceId, groupId}` |
 | `GET /api/devices` · `PATCH /api/devices/{id}` `{name}` · `DELETE /api/devices/{id}` · `PUT /api/devices/{id}/group` `{groupId}` | device list: `{id, name, kind, groupId, createdAt, lastSeenAt}` |
@@ -92,7 +93,7 @@ Send `{"type":"ping"}` about every 25 seconds. Reconnect with exponential backof
 
 ## 5. Same-network sync (optional)
 
-Devices of one group on the same network can exchange clips directly. The reference clients offer this as a mode in which **nothing is sent to the server and the device does not connect to it at all** (no WebSocket, no blob or history requests) while it is on, except for one small authenticated `GET /api/me` at start, every hour and when the network returns, so that a revoked device or a device moved to another group notices and stops. Direct sync needs a recent answer: none yet, one older than 24 hours, or one that lies in the future (the clock was set back) pauses it until the server answers (it keeps trying every minute); switching the mode off and on does not reset this. That limit is enforced by the client, so a modified client can ignore it: what really cuts a revoked device off is replacing the group key, which a device that never got the new key cannot follow (clips reach only devices connected on the network, plus devices that connect within the hour, via the catch-up list); the Mac agent also serves a read-only page on `127.0.0.1` with a secret in its address to show them ([`agent/src/local.rs`](../agent/src/local.rs)). The server is still needed to sign in and pair, for
+Devices of one group on the same network can exchange clips directly. The reference clients offer this as a mode in which **nothing is sent to the server and the device does not connect to it at all** (no WebSocket, no blob or history requests) while it is on, except for one small authenticated `GET /api/me` at start, every hour and when the network returns, so that a revoked device or a device moved to another group notices and stops. Direct sync needs a recent answer: none yet, one older than 24 hours, or one that lies in the future (the clock was set back) pauses it until the server answers (it keeps trying every minute); switching the mode off and on does not reset this. That limit is enforced by the client, so a modified client can ignore it: what really cuts a removed device off is replacing the group key (`POST /api/groups/{id}/rotate`, see the endpoint table), which a device that never got the new key cannot follow (clips reach only devices connected on the network, plus devices that connect within the hour, via the catch-up list); the Mac agent also serves a read-only page on `127.0.0.1` with a secret in its address to show them ([`agent/src/local.rs`](../agent/src/local.rs)). The server is still needed to sign in and pair, for
 the web page, and as the fallback; nothing here replaces it. Clips are the same encrypted `payload` strings as above, so
 a client that already encrypts and decrypts clips only needs a new transport. Reference: [`agent/src/lan.rs`](../agent/src/lan.rs).
 Text clips travel directly. Images and files are announced directly too, and their blobs are fetched straight from the device that sent the clip (below); the server is the fallback for blobs it can hold (images up to 10 MiB, files up to 25 MiB). **Files between 25 and 50 MiB exist only on the sending device and travel only on the same network.**
@@ -158,9 +159,9 @@ nothing before the handshake; cannot read clips (AES-GCM under the group key) an
 - Nothing needs to be trusted beyond what the session already proves: the blob is end-to-end encrypted with the group key and the blob id as AAD, so the receiver decrypts it exactly as one from the server, and a wrong or swapped blob fails to open.
 
 **Revoked devices.** The handshake proves possession of the group key, not that the server still trusts the device. A device
-that was removed from the account keeps the group key it already had, so until the group key is rotated it could still talk to
-devices on the same network. A client must stop same-network sync **and forget its credentials** when the server rejects its token, and users should move the
-remaining devices to a new group after removing a lost device.
+that was removed from the account keeps the group key it already had, so until the group key is rotated (`POST /api/groups/{id}/rotate`) it could still talk to
+devices on the same network. The web page rotates it after every removal. A client must stop same-network sync **and forget its credentials**
+when the server rejects its token, and it must replace its group key when `/api/me` returns a different one (the reference clients restart direct sync with it).
 
 ## 6. Checklist for a new client
 

@@ -323,6 +323,21 @@ function setupDrop(): void {
 }
 
 // ---- devices and groups ----
+/**
+ * Replaces a group's key: a fresh random key wrapped with the account key. The server drops the group's old clips,
+ * the remaining devices fetch the new key by themselves, and a device that was removed or moved away (and so still has
+ * the old key) can no longer take part in the group's direct sync. Returns whether it worked.
+ */
+async function rotateGroupKey(groupId: string): Promise<boolean> {
+  if (!accountKeyBytes) { showError('Sign in with your password on this browser first.'); return false; }
+  const wrappedKey = await wrapKey(await importRaw(accountKeyBytes), randomKey());
+  const res = await api('POST', `/api/groups/${groupId}/rotate`, { wrappedKey });
+  if (!res.ok) { showError(await errorText(res)); return false; }
+  await refreshIdentityAndLists();
+  await loadHistory();
+  return true;
+}
+
 async function loadDevicesAndGroups(): Promise<void> {
   const [dr, gr] = await Promise.all([api('GET', '/api/devices'), api('GET', '/api/groups')]);
   if (!dr.ok || !gr.ok) return;
@@ -339,6 +354,11 @@ async function loadDevicesAndGroups(): Promise<void> {
     select.addEventListener('change', async () => {
       const res = await api('PUT', `/api/devices/${d.id}/group`, { groupId: select.value });
       if (!res.ok) showError(await errorText(res));
+      // the moved device still knows the old group's key: replace it, unless that group is now empty
+      else if (select.value !== d.groupId && groups.some((g) => g.id === d.groupId && g.deviceIds.some((x) => x !== d.id))
+               && confirm(`Replace the key of the group ${d.name} left? Its old clips are removed. Recommended.`)) {
+        await rotateGroupKey(d.groupId);
+      }
       await loadDevicesAndGroups();
     });
     const rename = el('button', { textContent: 'Rename', className: 'secondary' });
@@ -353,7 +373,13 @@ async function loadDevicesAndGroups(): Promise<void> {
     remove.addEventListener('click', async () => {
       if (!mine && !confirm(`Remove ${d.name}? It will have to sign in again.`)) return;
       const res = await api('DELETE', `/api/devices/${d.id}`);
-      if (mine) logout(); else if (res.ok) await loadDevicesAndGroups();
+      if (mine) logout();
+      else if (res.ok) {
+        // the removed device still has the group key: replace it so it cannot take part in the group any more
+        const others = groups.some((g) => g.id === d.groupId && g.deviceIds.some((x) => x !== d.id));
+        if (others) await rotateGroupKey(d.groupId);
+        await loadDevicesAndGroups();
+      }
     });
     const seen = d.lastSeenAt ? `last seen ${new Date(d.lastSeenAt).toLocaleString()}` : 'never connected';
     dl.append(el('li', {},
@@ -375,6 +401,12 @@ async function loadDevicesAndGroups(): Promise<void> {
       if (!res.ok) showError(await errorText(res));
       await refreshIdentityAndLists();
     });
+    const rotate = el('button', { textContent: 'New key', className: 'secondary' });
+    rotate.title = 'Replace the encryption key of this group (old clips are removed)';
+    rotate.addEventListener('click', async () => {
+      if (!confirm(`Replace the encryption key of "${g.name}"? Its current clips and files are removed. Devices in the group switch to the new key by themselves.`)) return;
+      await rotateGroupKey(g.id);
+    });
     const del = el('button', { textContent: 'Delete', className: 'secondary', disabled: count > 0 || groups.length <= 1 });
     del.title = count > 0 ? 'Move its devices to another group first' : '';
     del.addEventListener('click', async () => {
@@ -383,7 +415,7 @@ async function loadDevicesAndGroups(): Promise<void> {
       if (!res.ok) showError(await errorText(res));
       await loadDevicesAndGroups();
     });
-    gl.append(el('li', {}, el('span', { className: 'grow' }, el('b', { textContent: g.name }), ` · ${count} device${count === 1 ? '' : 's'}`), rename, del));
+    gl.append(el('li', {}, el('span', { className: 'grow' }, el('b', { textContent: g.name }), ` · ${count} device${count === 1 ? '' : 's'}`), rename, rotate, del));
   }
 }
 

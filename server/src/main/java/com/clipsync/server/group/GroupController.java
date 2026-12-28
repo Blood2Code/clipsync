@@ -35,16 +35,23 @@ public class GroupController {
 
     public record CreateRequest(@NotBlank @Size(max = 60) String name, @NotBlank @Size(max = 200) String wrappedKey) {}
 
+    public record RotateRequest(@NotBlank @Size(max = 200) String wrappedKey) {}
+
     public record RenameRequest(@NotBlank @Size(max = 60) String name) {}
 
     private final GroupRepository groups;
     private final DeviceRepository devices;
+    private final com.clipsync.server.clip.ClipRepository clips;
+    private final com.clipsync.server.ws.ClipHub hub;
 
     private final com.clipsync.server.blob.BlobRepository blobs;
     private final com.clipsync.server.blob.BlobStore blobStore;
 
     public GroupController(GroupRepository groups, DeviceRepository devices,
-                           com.clipsync.server.blob.BlobRepository blobs, com.clipsync.server.blob.BlobStore blobStore) {
+                           com.clipsync.server.blob.BlobRepository blobs, com.clipsync.server.blob.BlobStore blobStore,
+                           com.clipsync.server.clip.ClipRepository clips, com.clipsync.server.ws.ClipHub hub) {
+        this.clips = clips;
+        this.hub = hub;
         this.blobs = blobs;
         this.blobStore = blobStore;
         this.groups = groups;
@@ -77,6 +84,26 @@ public class GroupController {
                                       @Valid @RequestBody RenameRequest req) {
         if (!groups.rename(me.userId(), id, req.name())) throw notFound();
         return Map.of("id", id, "name", req.name());
+    }
+
+    /**
+     * Replaces the group's key. The caller generates a new random key and wraps it with the account key; the server
+     * stores it and tells the group's connected devices to fetch it. Clips and files of the group were encrypted with the
+     * old key, so they are removed. A device that was removed (or moved away) earlier has no token any more and never
+     * gets the new key: it can no longer join this group's direct sync either.
+     */
+    @PostMapping("/{id}/rotate")
+    @Transactional
+    public Map<String, Object> rotate(@AuthenticationPrincipal DevicePrincipal me, @PathVariable UUID id,
+                                      @Valid @RequestBody RotateRequest req) {
+        KeyFormat.wrappedKey(req.wrappedKey(), "wrappedKey");
+        if (!groups.rewrap(me.userId(), id, req.wrappedKey())) throw notFound();
+        var orphaned = blobs.idsOfGroup(id);
+        blobs.deleteAll(orphaned);
+        int removed = clips.deleteAllOfGroup(id);
+        orphaned.forEach(blobStore::delete);
+        hub.groupKeyChanged(id);
+        return Map.of("id", id, "clipsRemoved", removed);
     }
 
     @DeleteMapping("/{id}")

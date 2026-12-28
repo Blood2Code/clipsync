@@ -46,6 +46,11 @@ public class ClipRepository {
                 .param("gid", groupId).param("id", id).update() == 1;
     }
 
+    /** Every clip of the group (they are encrypted with a key that was just replaced). */
+    public int deleteAllOfGroup(UUID groupId) {
+        return jdbc.sql("DELETE FROM clips WHERE group_id = :gid").param("gid", groupId).update();
+    }
+
     /** Keep only the newest {@code keep} clips of the group. */
     public void trim(UUID groupId, int keep) {
         jdbc.sql("""

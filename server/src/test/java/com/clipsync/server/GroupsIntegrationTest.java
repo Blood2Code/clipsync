@@ -105,6 +105,37 @@ class GroupsIntegrationTest extends ApiTestSupport {
     }
 
     @Test
+    void rotatingTheKeyReplacesItTellsTheGroupAndDropsTheOldClips() throws Exception {
+        String u = register(unique("rot"), PASS);
+        String a = login(u, PASS, "mac");
+        String b = login(u, PASS, "android");
+        String lost = login(u, PASS, "linux");
+        String group = call("GET", "/api/me", a, null).body().get("group").get("id").asString();
+        String oldKey = call("GET", "/api/me", a, null).body().get("group").get("wrappedKey").asString();
+        postClip(a, UUID.randomUUID(), fakePayload());
+
+        WsClient wb = connectWs();
+        wb.socket.sendText(JSON.writeValueAsString(Map.of("type", "auth", "token", b)), true);
+        assertThat(wb.next()).contains("ready");
+
+        // the lost device is removed first, then the key is replaced
+        assertThat(call("DELETE", "/api/devices/" + deviceId(lost), a, null).status()).isEqualTo(204);
+        String fresh = randomWrappedKey();
+        assertThat(call("POST", "/api/groups/" + group + "/rotate", a, Map.of("wrappedKey", fresh)).status()).isEqualTo(200);
+
+        // the remaining devices are told and receive the new key, the old clips are gone
+        assertThat(JSON.readTree(wb.next()).get("type").asString()).isEqualTo("group_changed");
+        assertThat(call("GET", "/api/me", b, null).body().get("group").get("wrappedKey").asString()).isEqualTo(fresh).isNotEqualTo(oldKey);
+        assertThat(call("GET", "/api/clips", b, null).body().size()).isZero();
+        // the removed device can reach nothing
+        assertThat(call("GET", "/api/me", lost, null).status()).isEqualTo(401);
+        // a bad key is refused, and so is somebody else's group
+        assertThat(call("POST", "/api/groups/" + group + "/rotate", a, Map.of("wrappedKey", "nope")).status()).isEqualTo(400);
+        String other = login(register(unique("rot2"), PASS), PASS, "mac");
+        assertThat(call("POST", "/api/groups/" + group + "/rotate", other, Map.of("wrappedKey", fresh)).status()).isEqualTo(404);
+    }
+
+    @Test
     void groupsOfOtherAccountsAreOffLimits() throws Exception {
         String a = login(register(unique("ga"), PASS), PASS, "mac");
         String bUser = register(unique("gb"), PASS);

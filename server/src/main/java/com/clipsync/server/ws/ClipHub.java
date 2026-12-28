@@ -64,6 +64,14 @@ public class ClipHub {
         }
     }
 
+    /** The group key was replaced: every connected device of the group fetches the new one. */
+    public void groupKeyChanged(UUID groupId) {
+        String text = json.writeValueAsString(Map.of("type", "group_changed", "groupId", groupId));
+        for (Conn c : conns.values()) {
+            if (c.groupId.equals(groupId)) trySend(c, text);
+        }
+    }
+
     public void disconnectDevice(UUID deviceId) {
         conns.values().stream().filter(c -> c.deviceId.equals(deviceId)).forEach(c -> close(c, CloseStatus.POLICY_VIOLATION));
     }

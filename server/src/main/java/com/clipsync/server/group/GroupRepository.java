@@ -57,6 +57,12 @@ public class GroupRepository {
                 .param("n", name).param("id", groupId).param("uid", userId).update() == 1;
     }
 
+    /** Replaces the wrapped group key (key rotation). */
+    public boolean rewrap(UUID userId, UUID groupId, String wrappedKey) {
+        return jdbc.sql("UPDATE clip_groups SET wrapped_key = :k WHERE id = :id AND user_id = :uid")
+                .param("k", wrappedKey).param("id", groupId).param("uid", userId).update() == 1;
+    }
+
     public long deviceCount(UUID groupId) {
         return jdbc.sql("SELECT count(*) FROM devices WHERE group_id = :g").param("g", groupId).query(Long.class).single();
     }

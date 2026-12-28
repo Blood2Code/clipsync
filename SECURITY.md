@@ -90,10 +90,17 @@ The Mac agent can show what is being synced in a page at `http://127.0.0.1:<port
   independent security review**.
 - **The group key is everything.** A device that has it can read everything of that group; a device with malware can read the
   clipboard directly regardless of encryption.
-- **Revoking a device does not cut it off from the network.** The server forgets its token, but the device still has the group key.
-  In direct mode a revoked device notices at its next hourly check (and direct sync pauses after 24 hours without an answer), but that check
-  is made by the app on the device: **a modified app can skip it.** The only thing that fully cuts a revoked device off is replacing
-  the group key, which is **not implemented yet**. Until then, move the remaining devices to a new group if a device is lost.
+- **Removing a device, and what it keeps.** A removed device loses its server token at once. It still holds the *old* group key, so
+  on its own that would let it keep joining direct sync. That is why the web page **replaces the group key** whenever you remove
+  a device (and offers to when you move one to another group; there is also a "New key" button per group): a fresh random key is
+  wrapped with the account key, the server swaps it in and deletes the group's old clips and files (they were encrypted with the old
+  key), and the remaining devices fetch the new key by themselves. A device that never receives the new key cannot complete the
+  direct-sync handshake, however its app was modified. Limits of this: (a) a device in direct-only mode learns about the new key at its
+  next hourly check, so until then it still uses the old key and a removed device could still talk to it; use "New key" and then wait or
+  reopen the app to speed this up; (b) the removed device can still read whatever it already received or copied before it was removed;
+  (c) it needs the account key (which only a signed-in browser has), so a key can only be replaced from the web page; (d) a
+  removed device that also knows your password (or holds the account key and gets a new pairing code) can sign in again as a
+  new device: replacing the group key does not change the password or the account key, and changing those is not implemented.
 - **Groups are enforced by the server, not by cryptography.** All devices of one account know the account key; moving a device to
   another group changes what it receives but does not rotate keys.
 - **A network that inspects TLS** (for example a company proxy with its own root certificate) can see the HTTPS traffic of
