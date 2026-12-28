@@ -354,7 +354,15 @@ enum Outcome {
 /// in normal mode, and a changed group key replaces the key. Without it a revoked device would keep syncing on the network.
 pub async fn run_control_check(p: Params, tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
     loop {
-        let wait = match api::fetch_group_key_for(&p).await {
+        // an answer that arrives after this session was stopped (sign-out, another account, key change) must not act on it
+        let answer = tokio::select! {
+            r = api::fetch_group_key_for(&p) => r,
+            _ = stop.changed() => return,
+        };
+        if *stop.borrow() {
+            return;
+        }
+        let wait = match answer {
             Ok((key, name)) if key != p.key => {
                 let _ = tx.send(Event::KeyChanged { key, group_name: name });
                 return;

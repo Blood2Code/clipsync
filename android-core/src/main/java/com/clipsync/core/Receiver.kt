@@ -73,12 +73,29 @@ class Receiver(
         // the one thing it still asks the server (no clip data): is this device still allowed and still in the same
         // group? At start, then hourly; [reconnectNow] repeats it when the network comes back. A rejected token ends the
         // session (State.AuthFailed) and a new group key replaces the key (State.KeyChanged), as in normal mode.
-        scheduler.scheduleWithFixedDelay({ checkAccount() }, 0, 1, TimeUnit.HOURS)
+        scheduleCheck(0)
+    }
+
+    /** The next account check: an hour after one that got an answer, a minute after one that could not reach the server. */
+    private var nextCheck: ScheduledFuture<*>? = null
+
+    @Synchronized
+    private fun scheduleCheck(delaySeconds: Long) {
+        if (stopped) return
+        nextCheck?.cancel(false)
+        nextCheck = scheduler.schedule({ checkAccount() }, delaySeconds, TimeUnit.SECONDS)
     }
 
     private fun checkAccount() {
-        if (!stopped) runCatching { verifyGroup() }
+        if (stopped) return
+        answered = false
+        runCatching { verifyGroup() }
+        // a rejection or a new key ended this receiver (or replaced it): [scheduleCheck] then does nothing
+        scheduleCheck(if (answered) 3600 else 60)
     }
+
+    /** Set by [verifyGroup]: the server answered (whatever the answer was). */
+    @Volatile private var answered = false
 
     @Synchronized
     fun stop() {
@@ -95,7 +112,7 @@ class Receiver(
     fun reconnectNow() {
         if (stopped) return
         if (directOnly) {
-            scheduler.execute { checkAccount() }
+            scheduleCheck(0)
             return
         }
         pending?.cancel(false)
@@ -274,9 +291,10 @@ class Receiver(
     /** @return true if the group key changed (and [State.KeyChanged] was reported). */
     private fun verifyGroup(): Boolean {
         val me = try {
-            Api.me(serverUrl, token)
+            Api.me(serverUrl, token).also { answered = true }
         } catch (e: Api.ApiException) {
             if (e.message == "unauthorized") {
+                answered = true
                 onState(State.AuthFailed)
                 synchronized(this) { stopped = true }
             }
