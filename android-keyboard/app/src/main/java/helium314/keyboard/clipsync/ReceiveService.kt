@@ -67,7 +67,7 @@ class ReceiveService : Service() {
             onImage = { id, meta, bytes -> main.post { if (store.token() == token) putImageOnClipboard(store, id, meta, bytes) } },
             // writing a file (up to 25 MB) happens on the receiver's thread; only the clipboard call needs the main thread
             onFile = { _, meta, bytes -> if (store.token() == token && !store.paused) saveFile(store, meta, bytes) },
-        ).also { it.start() }
+        ).also { if (store.lanSync) it.startDirectOnly() else it.start() }
         startLan(store, key, token)
         watchNetwork()
         return START_STICKY
@@ -83,12 +83,13 @@ class ReceiveService : Service() {
         val client = LanClient(
             groupKey = key,
             onClip = { id, payload, apply, peer -> if (store.token() == token) rec.deliverFromLan(id, payload, apply, peer) },
-            onPeers = { n -> main.post { if (store.token() == token) update(if (n > 0) getString(R.string.clipsync_lan_direct) else lastText.ifEmpty { getString(R.string.clipsync_recv_connected) }) } },
+            onPeers = { n -> main.post { if (store.token() == token) update(getString(R.string.clipsync_lan_direct)) } },
         )
         lan = client
         LanHub.client = client
         rec.lanFetch = { peer, blobId, max -> client.fetchBlob(peer, blobId, max) }
         lanDiscovery = LanDiscovery(this, key) { host, port -> client.connect(host, port) }.also { it.start() }
+        update(getString(R.string.clipsync_lan_direct))
     }
 
     private fun stopLan() {

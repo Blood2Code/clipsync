@@ -50,6 +50,8 @@ class Receiver(
     private var attempt = 0
     private var everConnected = false
     private var stopped = true
+    /** Direct-only mode: never connects to the server and never asks it for anything. */
+    @Volatile private var directOnly = false
 
     @Synchronized
     fun start() {
@@ -57,6 +59,17 @@ class Receiver(
         stopped = false
         attempt = 0
         connect()
+    }
+
+    /**
+     * Direct-only mode ("sync directly on this network"): the receiver accepts clips from [deliverFromLan] but opens no
+     * connection to the server, now or on a network change, and fetches blobs only from the device that sent them.
+     */
+    @Synchronized
+    fun startDirectOnly() {
+        if (!stopped) return
+        stopped = false
+        directOnly = true
     }
 
     @Synchronized
@@ -72,7 +85,7 @@ class Receiver(
     /** Called when the network comes back: reconnect now instead of waiting for the backoff timer. */
     @Synchronized
     fun reconnectNow() {
-        if (stopped) return
+        if (stopped || directOnly) return
         pending?.cancel(false)
         socket?.cancel()
         socket = null
@@ -152,6 +165,7 @@ class Receiver(
                 why = e.message ?: "no answer"
             }
         }
+        if (directOnly) throw Api.ApiException("It could not be fetched from the device on this network ($why); direct-only mode never asks the server")
         if (size > serverLimit) throw Api.ApiException("It is over ${serverLimit / 1048576} MB, so it can only come straight from the other device on the same network ($why)")
         return Api.getBlob(serverUrl, token, blobId, Blob.maxBlobBytes(size))
     }

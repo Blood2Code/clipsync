@@ -174,14 +174,19 @@ impl App {
                     // a new session secret every time the page server starts; nothing about it is written to disk
                     self.local_access = local::Access::new();
                     self.local_port = self.rt.block_on(local::serve(self.local_clips.clone(), self.local_access.clone(), stop_rx.clone())).ok();
-                    self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, l, stop_rx.clone()));
+                    self.rt.spawn(sync::run_lan(params.clone(), Arc::new(Pasteboard), tx.clone(), self.shared.clone(), lan_rx, l, self.cfg.lan_sync, stop_rx.clone()));
                 }
                 Err(e) => notify(&format!("Could not start syncing on this network: {e}")),
             }
         }
-        self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
+        // direct-only mode: once the network node runs, this device does not connect to the server at all
+        // (no WebSocket, no pings); if the node could not start we stay on the server so the device is not silent
+        let direct_only = self.cfg.lan_sync && self.lan.is_some();
+        if !direct_only {
+            self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
+        }
         self.stop = Some(stop_tx);
-        self.status = Status::Connecting;
+        self.status = if direct_only { Status::Direct } else { Status::Connecting };
         self.start_watch();
     }
 
@@ -242,6 +247,7 @@ impl App {
             Status::Connecting => "◌ Connecting…".into(),
             Status::Connected if self.group_name.is_empty() => format!("● Connected as {}", self.cfg.username),
             Status::Connected => format!("● Connected as {} · group {}", self.cfg.username, self.group_name),
+            Status::Direct => "● Direct on this network only (server not used)".into(),
             Status::Reconnecting(why) => format!("◌ Reconnecting… ({})", why.chars().take(40).collect::<String>()),
             Status::AuthFailed => "⚠ Signed out by server, sign in again".into(),
         }

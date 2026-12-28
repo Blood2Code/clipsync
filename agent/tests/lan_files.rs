@@ -51,7 +51,7 @@ async fn a_40_mb_file_travels_over_the_network_without_a_server_and_a_60_mb_one_
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
     let (stop_tx, stop_rx) = tokio_watch::channel(false);
     let params_b = Params { server_url: DEAD_SERVER.into(), token: "none".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
-    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, b.clone(), stop_rx.clone()));
+    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, b.clone(), false, stop_rx.clone()));
 
     let (lan_tx_a, _unused) = mpsc::unbounded_channel::<LanClip>();
     let a = Arc::new(Lan::start(Config { group_key: key, device_id: "aaaa".into() }, lan_tx_a, false).await.unwrap());
@@ -97,4 +97,49 @@ async fn a_40_mb_file_travels_over_the_network_without_a_server_and_a_60_mb_one_
     }
     let _ = stop_tx.send(true);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Direct-only mode never asks the server, not even for a blob the other device could not give us.
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_only_never_falls_back_to_the_server_for_a_blob() {
+    let fake_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", fake_server.local_addr().unwrap());
+    let contacted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = contacted.clone();
+    tokio::spawn(async move {
+        loop {
+            if fake_server.accept().await.is_ok() {
+                c.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let key = clipsync_agent::crypto::generate_key();
+    let (lan_tx_b, lan_rx_b) = mpsc::unbounded_channel::<LanClip>();
+    let b = Arc::new(Lan::start(Config { group_key: key, device_id: "bbbb".into() }, lan_tx_b, false).await.unwrap());
+    let sink = Arc::new(Recorder::default());
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
+    let (stop_tx, stop_rx) = tokio_watch::channel(false);
+    let params_b = Params { server_url, token: "tok".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
+    tokio::spawn(sync::run_lan(params_b, sink.clone(), ev_tx, sync::new_shared(), lan_rx_b, b.clone(), true, stop_rx));
+
+    let (lan_tx_a, _unused) = mpsc::unbounded_channel::<LanClip>();
+    let a = Arc::new(Lan::start(Config { group_key: key, device_id: "aaaa".into() }, lan_tx_a, false).await.unwrap());
+    a.connect(SocketAddr::from(([127, 0, 0, 1], b.port))).await.unwrap();
+    // an announcement for a file that device A does not have
+    let meta = clipsync_agent::blob::FileMeta { blob: uuid::Uuid::new_v4().to_string(), name: "x.bin".into(), mime: "application/octet-stream".into(), size: 1000 };
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    a.broadcast(&clipsync_agent::api::ClipDto { id: uuid::Uuid::new_v4().to_string(), payload: clipsync_agent::crypto::encrypt(&key, &clipsync_agent::blob::encode_file_meta(&meta)), created_at: now });
+    let mut said = false;
+    for _ in 0..60 {
+        while let Ok(e) = ev_rx.try_recv() {
+            said |= matches!(e, Event::Notice(n) if n.contains("never asks the server"));
+        }
+        if said {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(said, "the user is told the file could not come from the network");
+    assert_eq!(contacted.load(Ordering::SeqCst), 0, "the server was never contacted");
+    let _ = stop_tx.send(true);
 }

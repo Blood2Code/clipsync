@@ -208,6 +208,8 @@ class ClipSyncActivity : ComponentActivity() {
         val key = store.key() ?: return
         val url = store.serverUrl
         val token = store.token() ?: return
+        // direct-only mode never asks the server, so there is no list to show
+        if (store.lanSync) { renderRecent(null); return }
         io.execute {
             val clips = runCatching { Api.listClips(url, token, 15) }.getOrNull()
             val rows = clips?.mapNotNull { c ->
