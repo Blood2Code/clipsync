@@ -104,6 +104,10 @@ enum UserEvent {
     MaxClip(usize),
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 struct App {
     rt: Runtime,
     proxy: EventLoopProxy<UserEvent>,
@@ -155,7 +159,14 @@ impl App {
                 }
             }
         });
-        if self.cfg.lan_sync {
+        let now = unix_now();
+        if self.cfg.lan_sync && self.cfg.last_verified == 0 {
+            self.cfg.last_verified = now; // switching it on starts the clock
+            self.save_cfg();
+        }
+        // not confirmed by the server for 24 hours: no direct sync until it is (the check keeps trying every minute)
+        let expired = self.cfg.lan_sync && config::lan_check_expired(self.cfg.last_verified, now);
+        if self.cfg.lan_sync && !expired {
             let (lan_tx, lan_rx) = mpsc::unbounded_channel();
             let lan_cfg = lan::Config { group_key: self.key.unwrap(), device_id: uuid::Uuid::new_v4().simple().to_string() };
             match self.rt.block_on(Lan::start(lan_cfg, lan_tx, true)) {
@@ -181,7 +192,7 @@ impl App {
         }
         // direct-only mode: once the network node runs, this device does not connect to the server at all
         // (no WebSocket, no pings); if the node could not start we stay on the server so the device is not silent
-        let direct_only = self.cfg.lan_sync && self.lan.is_some();
+        let direct_only = self.cfg.lan_sync && (self.lan.is_some() || expired);
         if direct_only {
             // the only request left: "am I still allowed, and still in the same group?" (see the function's comment)
             self.rt.spawn(sync::run_control_check(params, tx, stop_rx));
@@ -189,7 +200,7 @@ impl App {
             self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
         }
         self.stop = Some(stop_tx);
-        self.status = if direct_only { Status::Direct } else { Status::Connecting };
+        self.status = if expired { Status::DirectPaused } else if direct_only { Status::Direct } else { Status::Connecting };
         self.start_watch();
     }
 
@@ -251,6 +262,7 @@ impl App {
             Status::Connected if self.group_name.is_empty() => format!("● Connected as {}", self.cfg.username),
             Status::Connected => format!("● Connected as {} · group {}", self.cfg.username, self.group_name),
             Status::Direct => "● Direct on this network only (server not used)".into(),
+            Status::DirectPaused => "⚠ Direct sync paused: the server has not confirmed this device for 24 hours".into(),
             Status::Reconnecting(why) => format!("◌ Reconnecting… ({})", why.chars().take(40).collect::<String>()),
             Status::AuthFailed => "⚠ Signed out by server, sign in again".into(),
         }
@@ -440,6 +452,7 @@ impl App {
             }
             "lan" => {
                 self.cfg.lan_sync = !self.cfg.lan_sync;
+                self.cfg.last_verified = if self.cfg.lan_sync { unix_now() } else { 0 };
                 self.save_cfg();
                 self.start_sync();
             }
@@ -538,6 +551,22 @@ impl App {
                     self.shared = sync::new_shared();
                 }
                 self.status = s;
+            }
+            UserEvent::Sync(Event::Verified) => {
+                self.cfg.last_verified = unix_now();
+                self.save_cfg();
+                // it was paused for being offline too long: the server answered, so start again
+                if self.status == Status::DirectPaused {
+                    self.start_sync();
+                    self.refresh();
+                }
+            }
+            UserEvent::Sync(Event::CheckFailed) => {
+                if self.lan.is_some() && config::lan_check_expired(self.cfg.last_verified, unix_now()) {
+                    notify("Direct sync is paused: the server has not confirmed this device for 24 hours. It resumes when the server is reachable.");
+                    self.start_sync();
+                    self.refresh();
+                }
             }
             UserEvent::Sync(Event::Sent(item)) => {
                 self.local_clips.push(local::Entry { id: item.id, text: item.text, created_at: item.created_at, incoming: false });

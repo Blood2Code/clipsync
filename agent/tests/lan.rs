@@ -162,7 +162,7 @@ async fn lan_only_without_a_running_network_node_sends_nothing_anywhere() {
 }
 
 /// Direct-only mode still checks, with one small request, that the device is not revoked: a rejected token ends the session,
-/// and an unreachable server is tolerated (no event, it tries again later).
+/// and an unreachable server is reported as a failed check and tried again later.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_control_check_ends_a_revoked_device_and_tolerates_an_offline_server() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -196,7 +196,13 @@ async fn the_control_check_ends_a_revoked_device_and_tolerates_an_offline_server
     let (stop_tx2, stop_rx2) = tokio_watch::channel(false);
     let task = tokio::spawn(sync::run_control_check(dead, tx2, stop_rx2));
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert!(rx2.try_recv().is_err(), "no event while the server cannot be reached");
+    // an unreachable server is reported as a failed check (the app decides what the 24 hour limit means), never as a rejection
+    let mut failed = false;
+    while let Ok(e) = rx2.try_recv() {
+        assert!(matches!(e, Event::CheckFailed), "only CheckFailed while the server cannot be reached: {e:?}");
+        failed = true;
+    }
+    assert!(failed, "the failed check is reported");
     let _ = stop_tx2.send(true);
     tokio::time::timeout(Duration::from_secs(2), task).await.expect("stops when asked").unwrap();
 }

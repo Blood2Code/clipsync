@@ -30,6 +30,8 @@ pub enum Status {
     Reconnecting(String),
     /// Syncing directly on the network only: this device is not connected to the server at all.
     Direct,
+    /// Direct sync is paused: the server has not confirmed this device for 24 hours (it resumes by itself when it does).
+    DirectPaused,
     /// The server rejected our token (revoked or wrong): the user has to sign in again.
     AuthFailed,
 }
@@ -46,6 +48,10 @@ pub enum Event {
     Status(Status),
     /// `applied` = this clip was written to the clipboard
     Clip { item: ClipItem, applied: bool },
+    /// The server answered the account check: this device is still allowed
+    Verified,
+    /// The account check could not reach the server
+    CheckFailed,
     /// This computer sent a clip (shown on the local page; not added to the menu history)
     Sent(ClipItem),
     Deleted(String),
@@ -368,6 +374,7 @@ pub async fn run_control_check(p: Params, tx: mpsc::UnboundedSender<Event>, mut 
                 return;
             }
             Ok((_, name)) => {
+                let _ = tx.send(Event::Verified);
                 let _ = tx.send(Event::Group(name));
                 CONTROL_EVERY
             }
@@ -375,7 +382,10 @@ pub async fn run_control_check(p: Params, tx: mpsc::UnboundedSender<Event>, mut 
                 let _ = tx.send(Event::Status(Status::AuthFailed));
                 return;
             }
-            Err(_) => CONTROL_RETRY,
+            Err(_) => {
+                let _ = tx.send(Event::CheckFailed);
+                CONTROL_RETRY
+            }
         };
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}

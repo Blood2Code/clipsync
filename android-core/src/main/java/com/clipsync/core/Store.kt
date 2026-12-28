@@ -40,6 +40,15 @@ class Store(context: Context) {
         get() = prefs.getBoolean("lan_sync", false)
         set(v) = prefs.edit().putBoolean("lan_sync", v).apply()
 
+    /** When the server last confirmed this device in direct-only mode (epoch millis, 0 = not yet). */
+    var lastVerified: Long
+        get() = prefs.getLong("last_verified", 0)
+        set(v) = prefs.edit().putLong("last_verified", v).apply()
+
+    /** Direct sync stops when the server has not confirmed this device for 24 hours. */
+    fun directExpired(now: Long = System.currentTimeMillis()): Boolean =
+        lastVerified != 0L && now - lastVerified > LAN_MAX_OFFLINE_MS
+
     var authFailed: Boolean
         get() = prefs.getBoolean("auth_failed", false)
         set(v) = prefs.edit().putBoolean("auth_failed", v).apply()
@@ -112,4 +121,8 @@ class Store(context: Context) {
     fun queueFiles(): List<File> = queueDir().listFiles { f -> f.name.endsWith(".json") }?.toList() ?: emptyList()
 
     fun queueSize(): Int = queueFiles().size
+
+    companion object {
+        const val LAN_MAX_OFFLINE_MS = 24L * 3600 * 1000
+    }
 }

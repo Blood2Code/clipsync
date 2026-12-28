@@ -35,6 +35,10 @@ class Receiver(
         /** The server rejected the token: stop, the user has to pair again. */
         data object AuthFailed : State
         data class Notice(val message: String) : State
+        /** Direct-only mode: the server answered the account check (this device is still allowed). */
+        data object Verified : State
+        /** Direct-only mode: the account check could not reach the server. */
+        data object CheckFailed : State
         /** The device was moved to another group: the owner stores the new key and starts a new receiver. */
         class KeyChanged(val key: ByteArray, val groupId: String, val groupName: String) : State
     }
@@ -91,6 +95,7 @@ class Receiver(
         answered = false
         runCatching { verifyGroup() }
         // a rejection or a new key ended this receiver (or replaced it): [scheduleCheck] then does nothing
+        if (!answered) onState(State.CheckFailed)
         scheduleCheck(if (answered) 3600 else 60)
     }
 
@@ -291,7 +296,10 @@ class Receiver(
     /** @return true if the group key changed (and [State.KeyChanged] was reported). */
     private fun verifyGroup(): Boolean {
         val me = try {
-            Api.me(serverUrl, token).also { answered = true }
+            Api.me(serverUrl, token).also {
+                answered = true
+                onState(State.Verified)
+            }
         } catch (e: Api.ApiException) {
             if (e.message == "unauthorized") {
                 answered = true

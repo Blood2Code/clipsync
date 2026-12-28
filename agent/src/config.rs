@@ -4,6 +4,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Direct sync stops when the server has not confirmed this device for this long.
+pub const LAN_MAX_OFFLINE_SECS: u64 = 24 * 3600;
+
+/// Has the last confirmation (unix seconds, 0 = none yet) become too old?
+pub fn lan_check_expired(last_verified: u64, now: u64) -> bool {
+    last_verified != 0 && now.saturating_sub(last_verified) > LAN_MAX_OFFLINE_SECS
+}
+
 pub const DEFAULT_MAX_CLIP_BYTES: usize = 1_048_576;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -22,6 +30,9 @@ pub struct Config {
     /// Sync directly with your other devices on the same network, without the server on the path.
     /// Off until the user enables it: it opens a listening port while the app runs.
     pub lan_sync: bool,
+    /// Unix seconds of the last time the server answered the direct-only account check (0 = not yet). Direct sync stops
+    /// when it is older than `LAN_MAX_OFFLINE_SECS`. Not a secret; a modified app can change it (see docs/protocol.md).
+    pub last_verified: u64,
 }
 
 impl Default for Config {
@@ -36,6 +47,7 @@ impl Default for Config {
             send_mac_clipboard: false,
             share_asked: false,
             lan_sync: false,
+            last_verified: 0,
         }
     }
 }
@@ -170,5 +182,19 @@ mod tests {
         std::fs::write(Config::path(), r#"{"server_url":"https://y"}"#).unwrap();
         assert_eq!(Config::load().max_clip_bytes, DEFAULT_MAX_CLIP_BYTES);
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod offline_limit_tests {
+    use super::*;
+
+    #[test]
+    fn direct_sync_stops_after_24_hours_without_the_server() {
+        let day = LAN_MAX_OFFLINE_SECS;
+        assert!(!lan_check_expired(0, 10 * day), "no confirmation recorded yet: the clock starts when it is switched on");
+        assert!(!lan_check_expired(1000, 1000 + day), "exactly 24 hours is still fine");
+        assert!(lan_check_expired(1000, 1000 + day + 1));
+        assert!(!lan_check_expired(5000, 1000), "a clock set back is not an expiry");
     }
 }

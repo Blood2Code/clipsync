@@ -110,6 +110,7 @@ class ClipSyncActivity : ComponentActivity() {
         lan.setOnCheckedChangeListener { button, checked ->
             if (!button.isPressed) return@setOnCheckedChangeListener // set by code, not by the user
             store.lanSync = checked
+            store.lastVerified = if (checked) System.currentTimeMillis() else 0L
             if (checked && Build.VERSION.SDK_INT >= 37 && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
                 localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             else if (store.receiveEnabled && store.isPaired()) ReceiveService.start(this) // restarts the service with the new setting
