@@ -354,9 +354,8 @@ async function loadDevicesAndGroups(): Promise<void> {
     select.addEventListener('change', async () => {
       const res = await api('PUT', `/api/devices/${d.id}/group`, { groupId: select.value });
       if (!res.ok) showError(await errorText(res));
-      // the moved device still knows the old group's key: replace it, unless that group is now empty
-      else if (select.value !== d.groupId && groups.some((g) => g.id === d.groupId && g.deviceIds.some((x) => x !== d.id))
-               && confirm(`Replace the key of the group ${d.name} left? Its old clips are removed. Recommended.`)) {
+      // the moved device still knows the old group's key: replace it
+      else if (select.value !== d.groupId && confirm(`Replace the key of the group ${d.name} left? Its old clips are removed. Recommended.`)) {
         await rotateGroupKey(d.groupId);
       }
       await loadDevicesAndGroups();
@@ -376,8 +375,8 @@ async function loadDevicesAndGroups(): Promise<void> {
       if (mine) logout();
       else if (res.ok) {
         // the removed device still has the group key: replace it so it cannot take part in the group any more
-        const others = groups.some((g) => g.id === d.groupId && g.deviceIds.some((x) => x !== d.id));
-        if (others) await rotateGroupKey(d.groupId);
+        // even an emptied group: a device added to it later must not get the key the removed one knows
+        if (groups.some((g) => g.id === d.groupId)) await rotateGroupKey(d.groupId);
         await loadDevicesAndGroups();
       }
     });

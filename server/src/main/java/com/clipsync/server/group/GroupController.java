@@ -101,8 +101,14 @@ public class GroupController {
         var orphaned = blobs.idsOfGroup(id);
         blobs.deleteAll(orphaned);
         int removed = clips.deleteAllOfGroup(id);
-        orphaned.forEach(blobStore::delete);
-        hub.groupKeyChanged(id);
+        // files and the notification only once the new key is really stored
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        orphaned.forEach(blobStore::delete);
+                        hub.groupKeyChanged(id);
+                    }
+                });
         return Map.of("id", id, "clipsRemoved", removed);
     }
 
