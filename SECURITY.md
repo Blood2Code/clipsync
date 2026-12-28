@@ -1,0 +1,111 @@
+# Security
+
+What ClipSync protects, how, and, just as important, what it does not. This file describes the code as it is. Where
+something has not been tested or audited, it says so. For the protocol details see [`docs/protocol.md`](docs/protocol.md)
+and the "Security model" section of the [README](README.md).
+
+**Summary.** Clips are encrypted on your devices with a key the server never sees. The server relays ciphertext. In
+"directly on this network" mode clips do not go to the server at all; they travel between your devices on the same
+network, encrypted. This is not a promise of 100% security: see [Limits](#limits-read-this).
+
+## 1. Keys
+
+- Your password never leaves the device. Each client turns it into keys (Argon2id, then HKDF). The server receives only a
+  derived `authKey` and stores a BCrypt of it.
+- The **account key** and the **group key** are random 256-bit keys, stored on the server only *wrapped* (encrypted) with
+  keys the server does not have. Clips and files are AES-256-GCM under the group key. Details and test vectors: README and `tests/vectors/`.
+- Keys on a device live in the **macOS Keychain** (Mac agent) and in the **Android Keystore** (phone).
+- Because the password is also the key, a weak password can be guessed offline by someone who obtains a copy of the server
+  database (Argon2id makes each guess expensive, not impossible). Use a long password.
+
+## 2. Talking to the server
+
+| | |
+|---|---|
+| Transport | **HTTPS/WSS only.** The Mac agent and the Android app refuse a plain `http://` server address (only `localhost`, `127.0.0.1` and the Android emulator's `10.0.2.2` are allowed, for local testing). The Android manifest declares no cleartext exception. |
+| Login | The password is not sent. The `authKey` goes over TLS. |
+| Session | Every device has its own random, revocable token. The server stores only its SHA-256. |
+| Pairing | A one-time code (single use, 5 minutes; only its hash is stored). The QR also contains the **account key**, so the QR is a secret: do not photograph or share it. The agent deletes the QR file after 5 minutes and on quit. |
+
+A person on the same Wi-Fi who intercepts this traffic sees TLS. They cannot read or modify it, and cannot reuse a login or a
+session. They can cut the connection.
+
+## 3. "Directly on this network" mode
+
+Enabled by the "Sync directly on this network" setting on both devices.
+
+**Nothing is sent to the server while it is on:** no text, no images, no files, no history requests, no WebSocket. The one
+thing a device still asks the server is a small authenticated `GET /api/me` (no clip data) at start, every hour and when the
+network returns, to learn whether it was revoked or moved to another group. If the server has not answered for 24 hours (or never
+since the mode was switched on), direct sync pauses until it answers. If direct sync cannot start, nothing is sent to the server
+instead (the Mac shows a notice; the phone refuses the send with the reason).
+
+How devices find and trust each other:
+
+1. **Discovery:** mDNS. The advertised tag is derived from the group key (HKDF) and reveals nothing about it.
+2. **Handshake:** each side proves it holds the group key with an HMAC over fresh random nonces; the key itself never goes
+   over the network. The side that dials does not trust the listener until it has proved the key.
+3. **Per-connection keys:** one key per direction, bound to both nonces and both device ids. Every frame carries a counter and
+   a MAC, so frames cannot be forged, replayed (not in another connection, not in this one) or reordered.
+4. **Content:** clip text is AES-256-GCM under the group key, exactly as on the server path. Images and files are the same
+   encrypted blobs ("CSB1") that the server would store: the blob id is part of the encryption, so a swapped or cut-off blob
+   fails to open. Blobs are sent in sealed, paced, size-limited frames (files up to 50 MB; over 25 MB they exist only on the sending device).
+5. **Safety limits:** clips with implausible times are refused, deleted clips cannot be brought back, the number of connections and
+   half-open handshakes is capped, and a peer that sends nothing authentic for 75 seconds is dropped.
+
+Why capturing the handshake does not help an attacker: it uses fresh nonces per connection (nothing to replay), and the handshake key
+comes from a random 256-bit key, not from a password, so there is nothing to guess offline.
+
+### What a person on your Wi-Fi can see in this mode
+The transport is plain `ws://`. The *content* is encrypted, but the frame envelope is only authenticated, not encrypted. An
+observer can see that ClipSync devices exist, their IP addresses, the sizes and timing of messages, clip ids and timestamps, blob
+ids and sizes, device ids, and that deletions happened. They cannot read clips, files or names, and cannot forge, modify or
+replay frames. They can block the connection (a denial of service).
+
+## 4. The page on this computer
+
+The Mac agent can show what is being synced in a page at `http://127.0.0.1:<port>/`, only while direct mode is on.
+
+- It listens on the loopback address only, so no other device can reach it.
+- It is opened from the menu with a one-time code (valid 60 seconds) that is handed over through a private (0600) redirect file,
+  not on a command line. The code is exchanged for a page that holds a session secret in its own memory and sends it as a request
+  header. There is no cookie (cookies are shared by every port of `127.0.0.1`). A new page replaces the previous session; a session lasts 8 hours.
+- A web page on another site cannot read it: it cannot add the header without a CORS preflight, which is never allowed, and the
+  `Host` header must be ours (this stops DNS rebinding). Clip text is inserted with `textContent`, never as HTML.
+- The list is kept in memory (up to 100 items) and disappears when the app quits; nothing is written to disk.
+
+## 5. What is stored where
+
+| Where | What |
+|---|---|
+| Server | Account name, device list, ciphertext clips and blobs (kept up to 24 hours, quotas apply), when devices are online and their IP addresses. Not: your password, keys it can use, or any plaintext. |
+| Server, in direct mode | Nothing new from clips. Clips sent *before* the mode was switched on stay up to 24 hours. A phone's offline queue from before switching it on may still be delivered. The device appears online only for the hourly check. |
+| Mac | Keys and token in the Keychain; settings in `~/Library/Application Support/ClipSync` (no secrets); **received files on disk** in `~/Downloads/ClipSync`; menu history, the page's list and the sender's blob cache (about 1 hour) in memory only. |
+| Phone | Keys and token in the Android Keystore; received files saved to Downloads. The keyboard the app is based on may keep its own clipboard history on the phone; that part was not reviewed for this file. |
+
+## 6. Limits (read this)
+
+- **Not audited.** The LAN protocol is our own design (HMAC handshake, per-connection keys), not TLS or Noise. It has many
+  automated tests (including a run between the real Mac code and the phone code, and tests with hostile peers), but **no
+  independent security review**.
+- **The group key is everything.** A device that has it can read everything of that group; a device with malware can read the
+  clipboard directly regardless of encryption.
+- **Revoking a device does not cut it off from the network.** The server forgets its token, but the device still has the group key.
+  In direct mode a revoked device notices at its next hourly check (and direct sync pauses after 24 hours without an answer), but that check
+  is made by the app on the device: **a modified app can skip it.** The only thing that fully cuts a revoked device off is replacing
+  the group key, which is **not implemented yet**. Until then, move the remaining devices to a new group if a device is lost.
+- **Groups are enforced by the server, not by cryptography.** All devices of one account know the account key; moving a device to
+  another group changes what it receives but does not rotate keys.
+- **A network that inspects TLS** (for example a company proxy with its own root certificate) can see the HTTPS traffic of
+  devices that trust that certificate, including the device token. Clip content stays encrypted, but the token would let that
+  network act as the device until it is revoked. Direct mode does not use the server for clips, which avoids this for clips.
+- **Metadata.** The server sees who is online and from where. Direct mode keeps clip traffic off the server but not the hourly check.
+- **A stolen unlocked device or token** lets its holder act as that device until it is revoked.
+- **Files you receive are saved to disk** with a safe name and marked as downloaded from the internet; open them with the same
+  care as any download.
+- **Denial of service** on the same network (blocking or flooding) is possible and is not defended against beyond the caps above.
+
+## 7. Reporting a problem
+
+Please report vulnerabilities privately to the repository owner on GitHub (`Blood2Code/clipsync`) instead of opening a public issue, and
+include what you did and what you saw. There is no bug bounty.

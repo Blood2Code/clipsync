@@ -30,6 +30,8 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
 
 ## Security model
 
+For a plain-language summary of what is protected, what is not and how to report a problem, see [SECURITY.md](SECURITY.md).
+
 **Keys.** Your password never leaves the device. Each client turns it into keys:
 
 ```
