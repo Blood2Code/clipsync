@@ -45,9 +45,12 @@ class Store(context: Context) {
         get() = prefs.getLong("last_verified", 0)
         set(v) = prefs.edit().putLong("last_verified", v).apply()
 
-    /** Direct sync stops when the server has not confirmed this device for 24 hours. */
+    /**
+     * Direct sync needs a recent answer from the server. No answer yet, one older than 24 hours and one from the future
+     * (the clock was set back) all count as expired: the only way back is a real answer from the server.
+     */
     fun directExpired(now: Long = System.currentTimeMillis()): Boolean =
-        lastVerified != 0L && now - lastVerified > LAN_MAX_OFFLINE_MS
+        lastVerified.let { it == 0L || it > now + CLOCK_SKEW_MS || now - it > LAN_MAX_OFFLINE_MS }
 
     var authFailed: Boolean
         get() = prefs.getBoolean("auth_failed", false)
@@ -124,5 +127,6 @@ class Store(context: Context) {
 
     companion object {
         const val LAN_MAX_OFFLINE_MS = 24L * 3600 * 1000
+        const val CLOCK_SKEW_MS = 5L * 60 * 1000
     }
 }

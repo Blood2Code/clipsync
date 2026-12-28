@@ -160,11 +160,8 @@ impl App {
             }
         });
         let now = unix_now();
-        if self.cfg.lan_sync && self.cfg.last_verified == 0 {
-            self.cfg.last_verified = now; // switching it on starts the clock
-            self.save_cfg();
-        }
-        // not confirmed by the server for 24 hours: no direct sync until it is (the check keeps trying every minute)
+        // no recent answer from the server (never, 24 hours ago, or the clock was set back): no direct sync until there is one.
+        // Switching the mode off and on does not help: only the server's answer sets the time (the check retries every minute)
         let expired = self.cfg.lan_sync && config::lan_check_expired(self.cfg.last_verified, now);
         if self.cfg.lan_sync && !expired {
             let (lan_tx, lan_rx) = mpsc::unbounded_channel();
@@ -262,7 +259,7 @@ impl App {
             Status::Connected if self.group_name.is_empty() => format!("● Connected as {}", self.cfg.username),
             Status::Connected => format!("● Connected as {} · group {}", self.cfg.username, self.group_name),
             Status::Direct => "● Direct on this network only (server not used)".into(),
-            Status::DirectPaused => "⚠ Direct sync paused: the server has not confirmed this device for 24 hours".into(),
+            Status::DirectPaused => "⚠ Direct sync paused: waiting for the server to confirm this device (needed every 24 hours)".into(),
             Status::Reconnecting(why) => format!("◌ Reconnecting… ({})", why.chars().take(40).collect::<String>()),
             Status::AuthFailed => "⚠ Signed out by server, sign in again".into(),
         }
@@ -452,7 +449,6 @@ impl App {
             }
             "lan" => {
                 self.cfg.lan_sync = !self.cfg.lan_sync;
-                self.cfg.last_verified = if self.cfg.lan_sync { unix_now() } else { 0 };
                 self.save_cfg();
                 self.start_sync();
             }
@@ -563,7 +559,7 @@ impl App {
             }
             UserEvent::Sync(Event::CheckFailed) => {
                 if self.lan.is_some() && config::lan_check_expired(self.cfg.last_verified, unix_now()) {
-                    notify("Direct sync is paused: the server has not confirmed this device for 24 hours. It resumes when the server is reachable.");
+                    notify("Direct sync is paused: the server has not confirmed this device in the last 24 hours. It resumes when the server is reachable.");
                     self.start_sync();
                     self.refresh();
                 }

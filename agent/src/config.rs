@@ -7,9 +7,13 @@ use std::path::PathBuf;
 /// Direct sync stops when the server has not confirmed this device for this long.
 pub const LAN_MAX_OFFLINE_SECS: u64 = 24 * 3600;
 
-/// Has the last confirmation (unix seconds, 0 = none yet) become too old?
+/// How far a confirmation may lie in the future before the clock is not trusted.
+const CLOCK_SKEW_SECS: u64 = 300;
+
+/// Direct sync needs a recent answer from the server. No answer yet (0), one that is too old, and one that lies in the
+/// future (the clock was set back) all count as expired, so the only way back is a real answer from the server.
 pub fn lan_check_expired(last_verified: u64, now: u64) -> bool {
-    last_verified != 0 && now.saturating_sub(last_verified) > LAN_MAX_OFFLINE_SECS
+    last_verified == 0 || last_verified > now.saturating_add(CLOCK_SKEW_SECS) || now.saturating_sub(last_verified) > LAN_MAX_OFFLINE_SECS
 }
 
 pub const DEFAULT_MAX_CLIP_BYTES: usize = 1_048_576;
@@ -30,8 +34,8 @@ pub struct Config {
     /// Sync directly with your other devices on the same network, without the server on the path.
     /// Off until the user enables it: it opens a listening port while the app runs.
     pub lan_sync: bool,
-    /// Unix seconds of the last time the server answered the direct-only account check (0 = not yet). Direct sync stops
-    /// when it is older than `LAN_MAX_OFFLINE_SECS`. Not a secret; a modified app can change it (see docs/protocol.md).
+    /// Unix seconds of the last time the server answered the direct-only account check (0 = never). Only that answer writes
+    /// it; direct sync needs it to be recent (`LAN_MAX_OFFLINE_SECS`). Not a secret; a modified app can change it (see docs/protocol.md).
     pub last_verified: u64,
 }
 
@@ -192,9 +196,10 @@ mod offline_limit_tests {
     #[test]
     fn direct_sync_stops_after_24_hours_without_the_server() {
         let day = LAN_MAX_OFFLINE_SECS;
-        assert!(!lan_check_expired(0, 10 * day), "no confirmation recorded yet: the clock starts when it is switched on");
+        assert!(lan_check_expired(0, 10 * day), "never confirmed: direct sync waits for the first answer");
         assert!(!lan_check_expired(1000, 1000 + day), "exactly 24 hours is still fine");
         assert!(lan_check_expired(1000, 1000 + day + 1));
-        assert!(!lan_check_expired(5000, 1000), "a clock set back is not an expiry");
+        assert!(!lan_check_expired(1000 + 200, 1000), "a little clock skew is tolerated");
+        assert!(lan_check_expired(1000 + 301, 1000), "a confirmation from the future means the clock was set back: ask the server again");
     }
 }

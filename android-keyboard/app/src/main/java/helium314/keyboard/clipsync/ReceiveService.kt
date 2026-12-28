@@ -53,7 +53,6 @@ class ReceiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (store.lanSync && store.lastVerified == 0L) store.lastVerified = System.currentTimeMillis() // switching it on starts the clock
         stopLan()
         receiver?.stop()
         receiver = Receiver(
@@ -69,7 +68,8 @@ class ReceiveService : Service() {
             // writing a file (up to 25 MB) happens on the receiver's thread; only the clipboard call needs the main thread
             onFile = { _, meta, bytes -> if (store.token() == token && !store.paused) saveFile(store, meta, bytes) },
         ).also { if (store.lanSync) it.startDirectOnly() else it.start() }
-        // not confirmed by the server for 24 hours: no direct sync until it is (the account check keeps trying)
+        // no recent answer from the server (never, 24 hours ago, or the clock was set back): no direct sync until there is one.
+        // Switching it off and on does not help: only the server's answer sets the time (the account check keeps trying)
         if (store.lanSync && store.directExpired()) update(getString(R.string.clipsync_lan_paused)) else startLan(store, key, token)
         watchNetwork()
         return START_STICKY
