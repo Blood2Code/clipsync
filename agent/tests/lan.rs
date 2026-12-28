@@ -160,3 +160,43 @@ async fn lan_only_without_a_running_network_node_sends_nothing_anywhere() {
     assert!(told, "the user is told why nothing was sent");
     let _ = stop_tx.send(true);
 }
+
+/// Direct-only mode still checks, with one small request, that the device is not revoked: a rejected token ends the session,
+/// and an unreachable server is tolerated (no event, it tries again later).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_check_ends_a_revoked_device_and_tolerates_an_offline_server() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let seen_auth = Arc::new(Mutex::new(String::new()));
+    let sa = seen_auth.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = server.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            *sa.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        }
+    });
+    let key = clipsync_agent::crypto::generate_key();
+    let p = Params { server_url: url, token: "revoked-token".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
+    let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
+    let (_stop_tx, stop_rx) = tokio_watch::channel(false);
+    sync::run_control_check(p, tx, stop_rx).await; // returns by itself after a rejection
+    let first = rx.try_recv().expect("an event");
+    assert!(matches!(first, Event::Status(sync::Status::AuthFailed)), "{first:?}");
+    let request = seen_auth.lock().unwrap().clone();
+    assert!(request.starts_with("GET /api/me") && request.contains("revoked-token"), "one authenticated request to /api/me: {request}");
+    let line = request.lines().next().unwrap_or("");
+    assert!(!line.contains("/api/clips") && !line.contains("/api/blobs"), "no clip data is requested: {line}");
+
+    // an unreachable server: nothing happens, and it stops when asked
+    let dead = Params { server_url: "http://127.0.0.1:9".into(), token: "t".into(), key, account_key: [0; 32], max_clip_bytes: 1_000_000 };
+    let (tx2, mut rx2) = mpsc::unbounded_channel::<Event>();
+    let (stop_tx2, stop_rx2) = tokio_watch::channel(false);
+    let task = tokio::spawn(sync::run_control_check(dead, tx2, stop_rx2));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(rx2.try_recv().is_err(), "no event while the server cannot be reached");
+    let _ = stop_tx2.send(true);
+    tokio::time::timeout(Duration::from_secs(2), task).await.expect("stops when asked").unwrap();
+}

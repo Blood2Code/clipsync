@@ -182,7 +182,10 @@ impl App {
         // direct-only mode: once the network node runs, this device does not connect to the server at all
         // (no WebSocket, no pings); if the node could not start we stay on the server so the device is not silent
         let direct_only = self.cfg.lan_sync && self.lan.is_some();
-        if !direct_only {
+        if direct_only {
+            // the only request left: "am I still allowed, and still in the same group?" (see the function's comment)
+            self.rt.spawn(sync::run_control_check(params, tx, stop_rx));
+        } else {
             self.rt.spawn(sync::run(params, Arc::new(Pasteboard), tx, self.shared.clone(), stop_rx));
         }
         self.stop = Some(stop_tx);

@@ -348,6 +348,37 @@ enum Outcome {
     NewKey(Key, String),
 }
 
+/// Direct-only mode has no server connection, so this is the one thing it still asks the server: is this device still
+/// allowed, and is it still in the same group? One small authenticated request (it carries no clip data) at start, again
+/// every hour, and a retry after a minute while the server cannot be reached. A rejected token ends the session like it does
+/// in normal mode, and a changed group key replaces the key. Without it a revoked device would keep syncing on the network.
+pub async fn run_control_check(p: Params, tx: mpsc::UnboundedSender<Event>, mut stop: watch::Receiver<bool>) {
+    loop {
+        let wait = match api::fetch_group_key_for(&p).await {
+            Ok((key, name)) if key != p.key => {
+                let _ = tx.send(Event::KeyChanged { key, group_name: name });
+                return;
+            }
+            Ok((_, name)) => {
+                let _ = tx.send(Event::Group(name));
+                CONTROL_EVERY
+            }
+            Err(ApiError::Unauthorized) => {
+                let _ = tx.send(Event::Status(Status::AuthFailed));
+                return;
+            }
+            Err(_) => CONTROL_RETRY,
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = stop.changed() => return,
+        }
+    }
+}
+
+const CONTROL_EVERY: Duration = Duration::from_secs(3600);
+const CONTROL_RETRY: Duration = Duration::from_secs(60);
+
 /// Runs until `stop` becomes true (or the token is rejected).
 pub async fn run(p: Params, sink: Arc<dyn ClipSink>, tx: mpsc::UnboundedSender<Event>, shared: SharedState, mut stop: watch::Receiver<bool>) {
     let ctx = Ctx { p, sink, tx, shared, lan: None, direct_only: false };

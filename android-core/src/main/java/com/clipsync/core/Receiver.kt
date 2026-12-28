@@ -70,6 +70,14 @@ class Receiver(
         if (!stopped) return
         stopped = false
         directOnly = true
+        // the one thing it still asks the server (no clip data): is this device still allowed and still in the same
+        // group? At start, then hourly; [reconnectNow] repeats it when the network comes back. A rejected token ends the
+        // session (State.AuthFailed) and a new group key replaces the key (State.KeyChanged), as in normal mode.
+        scheduler.scheduleWithFixedDelay({ checkAccount() }, 0, 1, TimeUnit.HOURS)
+    }
+
+    private fun checkAccount() {
+        if (!stopped) runCatching { verifyGroup() }
     }
 
     @Synchronized
@@ -85,7 +93,11 @@ class Receiver(
     /** Called when the network comes back: reconnect now instead of waiting for the backoff timer. */
     @Synchronized
     fun reconnectNow() {
-        if (stopped || directOnly) return
+        if (stopped) return
+        if (directOnly) {
+            scheduler.execute { checkAccount() }
+            return
+        }
         pending?.cancel(false)
         socket?.cancel()
         socket = null
