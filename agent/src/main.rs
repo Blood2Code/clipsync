@@ -5,6 +5,7 @@ use clipsync_agent::api;
 use clipsync_agent::config::{self, Config};
 use clipsync_agent::auth;
 use clipsync_agent::crypto::Key;
+use clipsync_agent::history::{self, History};
 use clipsync_agent::lan::{self, Lan};
 use clipsync_agent::local;
 use clipsync_agent::pairing;
@@ -102,6 +103,21 @@ enum UserEvent {
     AutostartAnswer(bool),
     ServerUrl(String),
     MaxClip(usize),
+    HistoryAdd(String),
+    /// macOS: Command and Control were held together
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    ShowHistory,
+}
+
+/// Menu and Submenu both take items; this lets one function fill either.
+trait HistoryMenu {
+    fn add(&self, item: &dyn tray_icon::menu::IsMenuItem) -> tray_icon::menu::Result<()>;
+}
+impl HistoryMenu for Menu {
+    fn add(&self, item: &dyn tray_icon::menu::IsMenuItem) -> tray_icon::menu::Result<()> { self.append(item) }
+}
+impl HistoryMenu for Submenu {
+    fn add(&self, item: &dyn tray_icon::menu::IsMenuItem) -> tray_icon::menu::Result<()> { self.append(item) }
 }
 
 fn unix_now() -> u64 {
@@ -118,6 +134,9 @@ struct App {
     group_name: String,
     status: Status,
     history: VecDeque<ClipItem>,
+    /// What was copied on this computer (memory only, no account needed)
+    local_history: History,
+    history_stop: Option<watch::Sender<bool>>,
     shared: SharedState,
     stop: Option<watch::Sender<bool>>,
     watch_stop: Option<watch::Sender<bool>>,
@@ -202,6 +221,39 @@ impl App {
     }
 
     /// Computer → other devices: only while the user has turned it on, and never while paused or signed out.
+    /// (Re)starts the local clipboard history: works without an account and without the network.
+    fn start_history(&mut self) {
+        if let Some(s) = self.history_stop.take() {
+            let _ = s.send(true);
+        }
+        #[cfg(target_os = "macos")]
+        history::hotkey::set_enabled(self.cfg.history_enabled && self.cfg.history_hotkey);
+        if !self.cfg.history_enabled {
+            return;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let proxy = self.proxy.clone();
+        self.rt.spawn(async move {
+            while let Some(text) = rx.recv().await {
+                if proxy.send_event(UserEvent::HistoryAdd(text)).is_err() {
+                    break;
+                }
+            }
+        });
+        self.rt.spawn(history::watch_board(Arc::new(SystemBoard), tx, stop_rx));
+        self.history_stop = Some(stop_tx);
+    }
+
+    fn history_menu_items(&self, menu: &dyn HistoryMenu, shown: usize) {
+        if self.local_history.is_empty() {
+            let _ = menu.add(&MenuItem::with_id("none", if self.cfg.history_enabled { "(nothing copied yet)" } else { "(history is off, see Settings)" }, false, None));
+        }
+        for (i, t) in self.local_history.iter().take(shown).enumerate() {
+            let _ = menu.add(&MenuItem::with_id(format!("hist:{i}"), history::menu_line(t, 60), true, None));
+        }
+    }
+
     fn start_watch(&mut self) {
         self.stop_watch();
         if !self.cfg.send_mac_clipboard || self.cfg.paused || !self.signed_in() || self.cfg.server_url.is_empty() {
@@ -271,6 +323,14 @@ impl App {
         let _ = menu.append(&item("status", &self.status_line(), false));
         let _ = menu.append(&PredefinedMenuItem::separator());
 
+        let hist = Submenu::new("Clipboard history (this computer only)", true);
+        self.history_menu_items(&hist, 15);
+        if !self.local_history.is_empty() {
+            let _ = hist.append(&PredefinedMenuItem::separator());
+            let _ = hist.append(&item("hist_clear", "Clear history", true));
+        }
+        let _ = menu.append(&hist);
+
         if self.signed_in() {
             let recent = Submenu::new("Recent clips", true);
             if self.history.is_empty() {
@@ -304,6 +364,9 @@ impl App {
         let _ = settings.append(&item("server", &format!("Server: {}", if self.cfg.server_url.is_empty() { "not set" } else { &self.cfg.server_url }), true));
         let _ = settings.append(&item("maxsize", &format!("Max clip size: {} KB", self.cfg.max_clip_bytes / 1024), true));
         let _ = settings.append(&item("files", &format!("Received files: {}", platform::downloads_dir().display()), true));
+        let _ = settings.append(&CheckMenuItem::with_id("hist_on", "Keep a clipboard history on this computer (memory only, no account needed)", true, self.cfg.history_enabled, None));
+        #[cfg(target_os = "macos")]
+        let _ = settings.append(&CheckMenuItem::with_id("hist_key", "Open the history by holding ⌘ and ⌃ together", self.cfg.history_enabled, self.cfg.history_hotkey, None));
         let _ = settings.append(&CheckMenuItem::with_id("autostart", "Launch at login", true, self.cfg.autostart, None));
         let _ = settings.append(&CheckMenuItem::with_id("lan", "Sync directly on this network only (opens a port, nothing goes to the server)", true, self.cfg.lan_sync, None));
         if self.signed_in() {
@@ -508,6 +571,18 @@ impl App {
                     Err(e) => notify(&format!("Could not change launch at login: {e}")),
                 }
             }
+            "hist_on" => {
+                self.cfg.history_enabled = !self.cfg.history_enabled;
+                if !self.cfg.history_enabled { self.local_history.clear(); }
+                self.save_cfg();
+                self.start_history();
+            }
+            "hist_key" => {
+                self.cfg.history_hotkey = !self.cfg.history_hotkey;
+                self.save_cfg();
+                self.start_history();
+            }
+            "hist_clear" => self.local_history.clear(),
             "signout" => {
                 self.stop_sync();
                 clear_credentials();
@@ -519,7 +594,11 @@ impl App {
                 self.shared = sync::new_shared();
             }
             other => {
-                if let Some(i) = other.strip_prefix("clip:").and_then(|n| n.parse::<usize>().ok()) {
+                if let Some(i) = other.strip_prefix("hist:").and_then(|n| n.parse::<usize>().ok()) {
+                    if let Some(t) = self.local_history.get(i).map(str::to_string) {
+                        if let Err(e) = Pasteboard.set_text(&t) { notify(&format!("Could not copy: {e}")); }
+                    }
+                } else if let Some(i) = other.strip_prefix("clip:").and_then(|n| n.parse::<usize>().ok()) {
                     if let Some(c) = self.history.get(i) {
                         if let Err(e) = Pasteboard.set_text(&c.text) { notify(&format!("Could not copy: {e}")); }
                     }
@@ -547,6 +626,21 @@ impl App {
                     self.shared = sync::new_shared();
                 }
                 self.status = s;
+            }
+            UserEvent::HistoryAdd(text) => {
+                if self.cfg.history_enabled && self.local_history.push(&text) {
+                    self.refresh();
+                }
+                return;
+            }
+            UserEvent::ShowHistory => {
+                #[cfg(target_os = "macos")]
+                if self.cfg.history_enabled {
+                    let menu = Menu::new();
+                    self.history_menu_items(&menu, 20);
+                    popup_at_pointer(&menu);
+                }
+                return;
             }
             UserEvent::Sync(Event::Verified) => {
                 self.cfg.last_verified = unix_now();
@@ -674,6 +768,20 @@ fn create_private_dir(dir: &PathBuf) -> Result<(), String> {
     }
 }
 
+/// Shows a menu at the mouse pointer (macOS). Returns when the menu is closed; a click arrives as a normal menu event.
+#[cfg(target_os = "macos")]
+fn popup_at_pointer(menu: &Menu) {
+    use objc2_app_kit::{NSEvent, NSMenu};
+    use tray_icon::menu::ContextMenu;
+    if objc2::MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: the pointer is the live NSMenu owned by `menu`, which outlives this call
+    let ns = unsafe { &*(menu.ns_menu() as *const NSMenu) };
+    let at = NSEvent::mouseLocation();
+    ns.popUpMenuPositioningItem_atLocation_inView(None, at, None);
+}
+
 fn main() {
     // a clipsync:// link (the OS starts a second copy for it): give it to the running copy and leave
     let pending_link = clipsync_agent::deeplink::url_from_args(std::env::args());
@@ -704,6 +812,12 @@ fn main() {
         let _ = proxy.send_event(UserEvent::DeepLink(url));
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let hk = proxy.clone();
+        history::hotkey::start(move || { let _ = hk.send_event(UserEvent::ShowHistory); });
+    }
+
     let menu_proxy = proxy.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |e| { let _ = menu_proxy.send_event(UserEvent::Menu(e)); })));
 
@@ -717,6 +831,8 @@ fn main() {
         group_name: String::new(),
         status: Status::Connecting,
         history: VecDeque::new(),
+        local_history: History::default(),
+        history_stop: None,
         local_clips: local::Store::default(),
         local_port: None,
         local_access: local::Access::new(),
@@ -742,6 +858,7 @@ fn main() {
                     .build()
                     .map_err(|e| eprintln!("tray error: {e}"))
                     .ok();
+                app.start_history();
                 if app.signed_in() { app.start_sync(); } else if !app.link_pending { app.login_flow(); }
                 app.refresh();
             }

@@ -74,6 +74,20 @@ The Mac agent can show what is being synced in a page at `http://127.0.0.1:<port
   `Host` header must be ours (this stops DNS rebinding). Clip text is inserted with `textContent`, never as HTML.
 - The list is kept in memory (up to 100 items) and disappears when the app quits; nothing is written to disk.
 
+## 4b. Clipboard history on this computer
+
+The Mac and Linux apps keep a list of what you copied (up to 50 texts) so you can copy an earlier one again. It works without an
+account and without the network and is **never sent anywhere**: it lives in memory only, is not written to disk, and is gone when
+the app quits ("Clear history" empties it at once; the setting in the menu turns it off).
+
+- Not recorded: anything a password manager marks as concealed, transient or auto-generated (the same list the sync watcher uses),
+  copied files, images, blank text, and text over 100 KB. On Linux without `wl-paste` or `xclip` the kind of a clip cannot be
+  told, so nothing is recorded.
+- It is **not** a vault: text that no password manager marked (a password you typed and copied by hand, a token from a terminal)
+  is recorded like any other text, and anyone who can use your unlocked computer can open the list.
+- On macOS, holding Command and Control together for a moment opens the list at the pointer. This reads which modifier keys
+  are down with CoreGraphics' state queries; it needs no Accessibility or Input Monitoring permission and sees no keystrokes.
+
 ## 5. What is stored where
 
 | Where | What |

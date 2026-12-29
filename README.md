@@ -28,6 +28,12 @@ Devices are grouped: devices in the same **group** share one clipboard, devices 
   `Downloads/ClipSync` on Android, a download on the web. Runnable types (`.exe`, `.sh`, `.dmg`, ...) get `.download` appended. The name rules are
   in `scripts/gen-filename-vectors.mjs` / `tests/vectors/filename.json` and are identical on every client. Folders are not sent (zip them first).
 
+## Clipboard history (Mac and Linux apps)
+
+The desktop app keeps a local history of what you copied (50 texts, memory only, no account needed, nothing leaves the computer).
+Open it from the menu bar icon, or on a Mac by holding **⌘ and ⌃** together for a moment. Password-manager items are skipped.
+See [SECURITY.md](SECURITY.md) for exactly what is and is not recorded.
+
 ## Security model
 
 For a plain-language summary of what is protected, what is not and how to report a problem, see [SECURITY.md](SECURITY.md).

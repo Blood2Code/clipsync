@@ -8,6 +8,7 @@ pub mod blob;
 pub mod config;
 pub mod crypto;
 pub mod deeplink;
+pub mod history;
 pub mod image;
 pub mod lan;
 pub mod local;

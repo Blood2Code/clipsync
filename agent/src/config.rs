@@ -37,6 +37,10 @@ pub struct Config {
     /// Unix seconds of the last time the server answered the direct-only account check (0 = never). Only that answer writes
     /// it; direct sync needs it to be recent (`LAN_MAX_OFFLINE_SECS`). Not a secret; a modified app can change it (see docs/protocol.md).
     pub last_verified: u64,
+    /// Keep a clipboard history on this computer (in memory only, no account needed).
+    pub history_enabled: bool,
+    /// macOS: holding Command and Control together opens the history.
+    pub history_hotkey: bool,
 }
 
 impl Default for Config {
@@ -52,6 +56,8 @@ impl Default for Config {
             share_asked: false,
             lan_sync: false,
             last_verified: 0,
+            history_enabled: true,
+            history_hotkey: true,
         }
     }
 }
