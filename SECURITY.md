@@ -81,7 +81,7 @@ account and without the network and is **never sent anywhere**: it lives in memo
 the app quits ("Clear history" empties it at once; the setting in the menu turns it off).
 
 - Not recorded: anything a password manager marks as concealed, transient or auto-generated (the same list the sync watcher uses),
-  copied files, images, blank text, and text over 100 KB. On Linux without `wl-paste` or `xclip` the kind of a clip cannot be
+  copied files, images, blank text, text over 100 KB, and anything the app wrote to the clipboard itself (a clip from another device, or an entry you picked from the list), so a clip deleted elsewhere or removed by signing out does not live on in the list. On Linux without `wl-paste` or `xclip` the kind of a clip cannot be
   told, so nothing is recorded.
 - It is **not** a vault: text that no password manager marked (a password you typed and copied by hand, a token from a terminal)
   is recorded like any other text, and anyone who can use your unlocked computer can open the list.

@@ -88,7 +88,7 @@ pub use crate::platform::SystemBoard;
 
 /// Reading a clip takes a moment: if the clipboard changed meanwhile (a password manager may have put a secret there),
 /// what was read is stale and must not be sent. The next poll looks at the new content.
-fn still_same(board: &dyn Board, cc: i64) -> bool {
+pub(crate) fn still_same(board: &dyn Board, cc: i64) -> bool {
     board.change_count() == cc && !board.snapshot().types.iter().any(|t| PRIVATE_TYPES.contains(&t.as_str()))
 }
 

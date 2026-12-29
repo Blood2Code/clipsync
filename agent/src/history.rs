@@ -7,7 +7,8 @@
 //!
 //! On macOS, holding Command and Control together for a moment opens the history at the mouse pointer ([`Chord`]).
 
-use crate::watch::{Board, Snapshot, PRIVATE_TYPES};
+use crate::pasteboard::own_change_count;
+use crate::watch::{still_same, Board, Snapshot, PRIVATE_TYPES};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,10 +18,13 @@ pub const MAX_ENTRIES: usize = 50;
 /// Longer text is not kept (a copied file's contents or a log dump would only crowd the list out).
 pub const MAX_ENTRY_BYTES: usize = 100 * 1024;
 const POLL_EVERY: Duration = Duration::from_millis(500);
+const SETTLE: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub struct History {
-    items: VecDeque<String>,
+    /// (id, text), newest first. An id is never reused, so a menu that was built earlier cannot pick the wrong entry.
+    items: VecDeque<(u64, String)>,
+    next_id: u64,
 }
 
 impl History {
@@ -29,18 +33,21 @@ impl History {
         if text.trim().is_empty() || text.len() > MAX_ENTRY_BYTES {
             return false;
         }
-        self.items.retain(|t| t != text);
-        self.items.push_front(text.to_string());
+        self.items.retain(|(_, t)| t != text);
+        self.next_id += 1;
+        self.items.push_front((self.next_id, text.to_string()));
         self.items.truncate(MAX_ENTRIES);
         true
     }
 
-    pub fn get(&self, i: usize) -> Option<&str> {
-        self.items.get(i).map(String::as_str)
+    /// The entry with this id, if it is still in the list.
+    pub fn get(&self, id: u64) -> Option<&str> {
+        self.items.iter().find(|(i, _)| *i == id).map(|(_, t)| t.as_str())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.items.iter().map(String::as_str)
+    /// (id, text), newest first.
+    pub fn iter(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.items.iter().map(|(i, t)| (*i, t.as_str()))
     }
 
     pub fn len(&self) -> usize {
@@ -91,12 +98,22 @@ pub async fn watch_board(board: Arc<dyn Board>, tx: mpsc::UnboundedSender<String
         if cc == last {
             continue;
         }
+        // give the program that wrote it a moment to add its markers (a password manager adds "concealed" after the text)
+        tokio::time::sleep(SETTLE).await;
         let snap = board.snapshot();
-        // a password manager may have replaced the content while it was being read: look again on the next poll
+        // changed again meanwhile: look at the new content on the next poll
         if board.change_count() != cc {
             continue;
         }
         last = cc;
+        // what this app wrote itself (a clip from another device, or an entry picked from this list) is not a copy made
+        // here: a clip the other side deleted or the account's sign-out must not live on in this list
+        if cc == own_change_count() {
+            continue;
+        }
+        if !still_same(board.as_ref(), cc) {
+            continue;
+        }
         if let Some(text) = recordable(&snap) {
             if tx.send(text).is_err() {
                 return;
@@ -198,14 +215,28 @@ mod tests {
         assert!(h.push("one"));
         assert!(h.push("two"));
         assert!(h.push("one"), "copying it again moves it to the front");
-        assert_eq!(h.iter().collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(h.iter().map(|(_, t)| t).collect::<Vec<_>>(), ["one", "two"]);
         for i in 0..80 {
             h.push(&format!("item {i}"));
         }
         assert_eq!(h.len(), MAX_ENTRIES);
-        assert_eq!(h.get(0), Some("item 79"));
+        assert_eq!(h.iter().next().map(|(_, t)| t), Some("item 79"));
         h.clear();
         assert!(h.is_empty());
+    }
+
+    #[test]
+    fn an_id_always_names_the_same_text_or_nothing() {
+        let mut h = History::default();
+        h.push("a");
+        let a = h.iter().next().unwrap().0;
+        h.push("b");
+        assert_eq!(h.get(a), Some("a"), "new entries do not shift it");
+        h.push("a"); // copied again: a new entry replaces the old one
+        assert_eq!(h.get(a), None, "the old id is gone, never reassigned to something else");
+        h.clear();
+        h.push("c");
+        assert_eq!(h.get(a), None);
     }
 
     #[test]

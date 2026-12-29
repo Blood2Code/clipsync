@@ -249,8 +249,8 @@ impl App {
         if self.local_history.is_empty() {
             let _ = menu.add(&MenuItem::with_id("none", if self.cfg.history_enabled { "(nothing copied yet)" } else { "(history is off, see Settings)" }, false, None));
         }
-        for (i, t) in self.local_history.iter().take(shown).enumerate() {
-            let _ = menu.add(&MenuItem::with_id(format!("hist:{i}"), history::menu_line(t, 60), true, None));
+        for (id, t) in self.local_history.iter().take(shown) {
+            let _ = menu.add(&MenuItem::with_id(format!("hist:{id}"), history::menu_line(t, 60), true, None));
         }
     }
 
@@ -594,8 +594,9 @@ impl App {
                 self.shared = sync::new_shared();
             }
             other => {
-                if let Some(i) = other.strip_prefix("hist:").and_then(|n| n.parse::<usize>().ok()) {
-                    if let Some(t) = self.local_history.get(i).map(str::to_string) {
+                if let Some(id) = other.strip_prefix("hist:").and_then(|n| n.parse::<u64>().ok()) {
+                    // by id, not by position: the list may have changed since the menu was shown
+                    if let Some(t) = self.local_history.get(id).map(str::to_string) {
                         if let Err(e) = Pasteboard.set_text(&t) { notify(&format!("Could not copy: {e}")); }
                     }
                 } else if let Some(i) = other.strip_prefix("clip:").and_then(|n| n.parse::<usize>().ok()) {
